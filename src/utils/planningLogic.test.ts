@@ -12,7 +12,9 @@ import {
   createEmptyDraft,
   filterOrdersForManagement,
   formatJalaliDateFa,
+  getMachinesForUnit,
   getProductionStatusTone,
+  getRecordsForUnitStage,
   getSubOptionsForFeasibility,
   isValidJalaliDateString,
   requiresCoordination,
@@ -356,5 +358,37 @@ describe('Production Order Planning Logic & Exact Excel Coordinate Extraction', 
       validatePlanningManagementSubmission('o1', 'کارتن سازی', ['ورق سازی', 'فلکسو 4 رنگ']),
       []
     );
+  });
+
+  it('routes management records by stage to ورق سازی, کارتن سازی, and ارسال and splits unit machines accurately', () => {
+    const records = [
+      { id: 'm1', stage: 'ورق سازی' as const },
+      { id: 'm2', stage: 'کارتن سازی' as const },
+      { id: 'm3', stage: 'ارسال' as const },
+      { id: 'm4', stage: 'ورق سازی' as const },
+      { id: 'm5', stage: 'پایان' as const },
+    ];
+
+    assert.deepEqual(
+      getRecordsForUnitStage(records, 'ورق سازی').map((r) => r.id),
+      ['m1', 'm4']
+    );
+    assert.deepEqual(
+      getRecordsForUnitStage(records, 'کارتن سازی').map((r) => r.id),
+      ['m2']
+    );
+    assert.deepEqual(
+      getRecordsForUnitStage(records, 'ارسال').map((r) => r.id),
+      ['m3']
+    );
+
+    const selected = ['ورق سازی', 'برش', 'فلکسو 5 رنگ', 'دایکات فکی', 'چسب 1', 'بسته بندی'];
+    assert.deepEqual(getMachinesForUnit(selected, 'sheet'), ['ورق سازی', 'برش']);
+    assert.deepEqual(getMachinesForUnit(selected, 'carton'), [
+      'فلکسو 5 رنگ',
+      'دایکات فکی',
+      'چسب 1',
+      'بسته بندی',
+    ]);
   });
 });

@@ -281,3 +281,45 @@ export function validatePlanningManagementSubmission(
   }
   return errors;
 }
+
+export const SHEET_UNIT_MACHINES: readonly string[] = MACHINE_GROUPS[0].machines;
+
+export const CARTON_UNIT_MACHINES: readonly string[] = [
+  ...MACHINE_GROUPS[1].machines,
+  ...MACHINE_GROUPS[2].machines,
+  ...MACHINE_GROUPS[3].machines,
+];
+
+export const SHEET_WORK_STATUSES = [
+  'در انتظار تولید ورق',
+  'در حال ورق‌سازی',
+  'تولید ورق تکمیل شد',
+] as const;
+
+export const CARTON_WORK_STATUSES = [
+  'در انتظار تبدیل',
+  'در حال چاپ و تبدیل',
+  'کارتن‌سازی تکمیل شد',
+] as const;
+
+export const SHIPPING_WORK_STATUSES = [
+  'آماده بارگیری',
+  'در حال بارگیری',
+  'ارسال شد',
+  'تحویل مشتری شد',
+] as const;
+
+export function getRecordsForUnitStage<T extends { stage: ProductionStage }>(
+  records: readonly T[],
+  stage: ProductionStage
+): T[] {
+  return records.filter((record) => record.stage === stage);
+}
+
+export function getMachinesForUnit(
+  selectedMachines: readonly string[],
+  unit: 'sheet' | 'carton'
+): string[] {
+  const allowed = new Set(unit === 'sheet' ? SHEET_UNIT_MACHINES : CARTON_UNIT_MACHINES);
+  return selectedMachines.filter((machine) => allowed.has(machine));
+}

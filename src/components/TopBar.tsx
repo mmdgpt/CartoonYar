@@ -8,15 +8,44 @@ interface TopBarProps {
   activePage: ActiveMenuPage;
 }
 
+const PAGE_META: Record<
+  ActiveMenuPage,
+  { categoryLabel: string; pageLabel: string; initials: string }
+> = {
+  production_planning: {
+    categoryLabel: 'بازرگانی',
+    pageLabel: 'برنامه ریزی تولید',
+    initials: 'بت',
+  },
+  planning_management: {
+    categoryLabel: 'برنامه ریزی',
+    pageLabel: 'مدیریت برنامه ریزی',
+    initials: 'مب',
+  },
+  sheet_management: {
+    categoryLabel: 'ورق سازی',
+    pageLabel: 'مدیریت ورق سازی',
+    initials: 'وس',
+  },
+  carton_management: {
+    categoryLabel: 'کارتن سازی',
+    pageLabel: 'مدیریت کارتن سازی',
+    initials: 'کس',
+  },
+  shipping_management: {
+    categoryLabel: 'ارسال',
+    pageLabel: 'مدیریت ارسال',
+    initials: 'ار',
+  },
+};
+
 export function TopBar({
   onToggleSidebar,
   darkMode,
   onToggleDarkMode,
   activePage,
 }: TopBarProps) {
-  const categoryLabel = activePage === 'planning_management' ? 'برنامه ریزی' : 'بازرگانی';
-  const pageLabel =
-    activePage === 'planning_management' ? 'مدیریت برنامه ریزی' : 'برنامه ریزی تولید';
+  const { categoryLabel, pageLabel, initials } = PAGE_META[activePage];
 
   return (
     <header className="sticky top-0 z-30 flex h-[68px] w-full items-center justify-between gap-4 border-b border-[#F3F3F3] bg-white px-4 sm:px-6 dark:border-slate-800 dark:bg-[#162033]">
@@ -64,7 +93,7 @@ export function TopBar({
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#EEF5FF] text-[13px] font-bold text-[#589BFF] dark:bg-[#589BFF]/20 dark:text-[#7BB1FF]"
             aria-hidden="true"
           >
-            بت
+            {initials}
           </div>
         </div>
       </div>

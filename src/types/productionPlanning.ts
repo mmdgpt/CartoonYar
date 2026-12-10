@@ -116,7 +116,12 @@ export interface ProductionPlanRecord {
   updatedAt: string;
 }
 
-export type ActiveMenuPage = 'production_planning' | 'planning_management';
+export type ActiveMenuPage =
+  | 'production_planning'
+  | 'planning_management'
+  | 'sheet_management'
+  | 'carton_management'
+  | 'shipping_management';
 
 export interface MachineGroupDefinition {
   id: string;
@@ -132,3 +137,57 @@ export interface PlanningManagementRecord {
   selectedMachines: string[];
   updatedAt: string;
 }
+
+export type SheetWorkStatus =
+  | 'در انتظار تولید ورق'
+  | 'در حال ورق‌سازی'
+  | 'تولید ورق تکمیل شد';
+
+export interface SheetUnitExecution {
+  status: SheetWorkStatus;
+  producedSheetCount: string;
+  wasteSheetCount: string;
+  operatorName: string;
+  unitNotes: string;
+  updatedAt: string;
+}
+
+export type CartonWorkStatus =
+  | 'در انتظار تبدیل'
+  | 'در حال چاپ و تبدیل'
+  | 'کارتن‌سازی تکمیل شد';
+
+export interface CartonUnitExecution {
+  status: CartonWorkStatus;
+  completedMachines: string[];
+  producedCartonCount: string;
+  packedPalletCount: string;
+  supervisorName: string;
+  unitNotes: string;
+  updatedAt: string;
+}
+
+export type ShippingWorkStatus =
+  | 'آماده بارگیری'
+  | 'در حال بارگیری'
+  | 'ارسال شد'
+  | 'تحویل مشتری شد';
+
+export interface ShippingUnitExecution {
+  status: ShippingWorkStatus;
+  driverName: string;
+  vehiclePlate: string;
+  waybillNumber: string;
+  dispatchDate: string;
+  shippedQty: string;
+  unitNotes: string;
+  updatedAt: string;
+}
+
+export interface UnitExecutionRecord {
+  sheet?: SheetUnitExecution;
+  carton?: CartonUnitExecution;
+  shipping?: ShippingUnitExecution;
+}
+
+export type UnitExecutionMap = Record<string, UnitExecutionRecord>;

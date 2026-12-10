@@ -2,15 +2,20 @@ import React from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import type {
   ActiveMenuPage,
+  CartonUnitExecution,
   PlanningManagementRecord,
   ProductionPlanDraft,
   ProductionPlanRecord,
   ProductionStage,
+  SheetUnitExecution,
+  ShippingUnitExecution,
+  UnitExecutionMap,
 } from './types/productionPlanning';
 import {
   PRODUCTION_STAGES,
   createEmptyDraft,
   getProductionStatusTone,
+  getRecordsForUnitStage,
   toPersianDigits,
   validatePlanningSubmission,
 } from './utils/planningLogic';
@@ -23,9 +28,13 @@ import { ProductionOrderDetails } from './components/ProductionOrderDetails';
 import { ProductionDecisionForm } from './components/ProductionDecisionForm';
 import { PlannedOrdersTable } from './components/PlannedOrdersTable';
 import { PlanningManagementView } from './components/PlanningManagementView';
+import { SheetMakingManagementView } from './components/SheetMakingManagementView';
+import { CartonMakingManagementView } from './components/CartonMakingManagementView';
+import { ShippingManagementView } from './components/ShippingManagementView';
 
 const STORAGE_KEY = 'kartonyar_production_order_planning_v1';
 const MANAGEMENT_STORAGE_KEY = 'kartonyar_planning_management_v1';
+const UNIT_EXECUTIONS_STORAGE_KEY = 'kartonyar_unit_executions_v1';
 
 interface PersistedState {
   records: ProductionPlanRecord[];
@@ -69,14 +78,30 @@ function loadManagementRecords(): PlanningManagementRecord[] {
   }
 }
 
+function loadUnitExecutions(): UnitExecutionMap {
+  try {
+    const raw = window.localStorage.getItem(UNIT_EXECUTIONS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as UnitExecutionMap)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
 export default function App() {
   const initial = React.useMemo(() => loadPersistedState(), []);
   const initialManagement = React.useMemo(() => loadManagementRecords(), []);
+  const initialUnitExecutions = React.useMemo(() => loadUnitExecutions(), []);
 
   const [activePage, setActivePage] = React.useState<ActiveMenuPage>('production_planning');
   const [records, setRecords] = React.useState<ProductionPlanRecord[]>(initial.records);
   const [managementRecords, setManagementRecords] =
     React.useState<PlanningManagementRecord[]>(initialManagement);
+  const [unitExecutions, setUnitExecutions] =
+    React.useState<UnitExecutionMap>(initialUnitExecutions);
   const [darkMode, setDarkMode] = React.useState<boolean>(initial.darkMode);
   const [draft, setDraft] = React.useState<ProductionPlanDraft>(() => createEmptyDraft());
   const [editingRecordId, setEditingRecordId] = React.useState<string | null>(null);
@@ -113,6 +138,14 @@ export default function App() {
       // Ignore storage errors
     }
   }, [managementRecords]);
+
+  React.useEffect(() => {
+    try {
+      window.localStorage.setItem(UNIT_EXECUTIONS_STORAGE_KEY, JSON.stringify(unitExecutions));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [unitExecutions]);
 
   React.useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -299,7 +332,9 @@ export default function App() {
     });
 
     showToast(
-      `مدیریت برنامه‌ریزی سفارش ${toPersianDigits(order.pdfData.headerSpecs.productCode)} (${stage}) با ${toPersianDigits(selectedMachines.length)} ایستگاه ذخیره شد.`
+      stage === 'پایان'
+        ? `مدیریت برنامه‌ریزی سفارش ${toPersianDigits(order.pdfData.headerSpecs.productCode)} با وضعیت «پایان» ذخیره شد.`
+        : `اطلاعات سفارش ${toPersianDigits(order.pdfData.headerSpecs.productCode)} به واحد «${stage}» ارسال شد.`
     );
   };
 
@@ -311,13 +346,121 @@ export default function App() {
           : item
       )
     );
-    showToast(`موقعیت تولید به «${nextStage}» تغییر یافت.`);
+    showToast(
+      nextStage === 'پایان'
+        ? 'موقعیت سفارش به «پایان» تغییر یافت.'
+        : `سفارش به واحد «${nextStage}» منتقل و اطلاعات مربوطه ارسال شد.`
+    );
   };
 
   const handleDeleteManagementRecord = (recordId: string) => {
     setManagementRecords((prev) => prev.filter((item) => item.id !== recordId));
     showToast('تخصیص ایستگاه‌های سفارش حذف شد.');
   };
+
+  const getCurrentTimeFa = () => {
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    return `۱۴۰۵/۰۹/۱۵ - ${toPersianDigits(`${hh}:${mm}`)}`;
+  };
+
+  const handleSaveSheetExecution = (
+    record: PlanningManagementRecord,
+    execution: Omit<SheetUnitExecution, 'updatedAt'>,
+    advanceToCarton = false
+  ) => {
+    const timestamp = getCurrentTimeFa();
+    setUnitExecutions((prev) => ({
+      ...prev,
+      [record.orderId]: {
+        ...prev[record.orderId],
+        sheet: { ...execution, updatedAt: timestamp },
+      },
+    }));
+
+    if (advanceToCarton) {
+      setManagementRecords((prev) =>
+        prev.map((item) =>
+          item.id === record.id
+            ? { ...item, stage: 'کارتن سازی', updatedAt: timestamp }
+            : item
+        )
+      );
+      showToast('ورق‌سازی تکمیل و اطلاعات سفارش به واحد «کارتن سازی» ارسال شد.');
+    } else {
+      showToast('گزارش واحد ورق‌سازی ذخیره شد.');
+    }
+  };
+
+  const handleSaveCartonExecution = (
+    record: PlanningManagementRecord,
+    execution: Omit<CartonUnitExecution, 'updatedAt'>,
+    advanceToShipping = false
+  ) => {
+    const timestamp = getCurrentTimeFa();
+    setUnitExecutions((prev) => ({
+      ...prev,
+      [record.orderId]: {
+        ...prev[record.orderId],
+        carton: { ...execution, updatedAt: timestamp },
+      },
+    }));
+
+    if (advanceToShipping) {
+      setManagementRecords((prev) =>
+        prev.map((item) =>
+          item.id === record.id
+            ? { ...item, stage: 'ارسال', updatedAt: timestamp }
+            : item
+        )
+      );
+      showToast('کارتن‌سازی تکمیل و اطلاعات سفارش به واحد «ارسال» ارسال شد.');
+    } else {
+      showToast('گزارش واحد کارتن‌سازی ذخیره شد.');
+    }
+  };
+
+  const handleSaveShippingExecution = (
+    record: PlanningManagementRecord,
+    execution: Omit<ShippingUnitExecution, 'updatedAt'>,
+    completeOrder = false
+  ) => {
+    const timestamp = getCurrentTimeFa();
+    setUnitExecutions((prev) => ({
+      ...prev,
+      [record.orderId]: {
+        ...prev[record.orderId],
+        shipping: { ...execution, updatedAt: timestamp },
+      },
+    }));
+
+    if (completeOrder) {
+      setManagementRecords((prev) =>
+        prev.map((item) =>
+          item.id === record.id
+            ? { ...item, stage: 'پایان', updatedAt: timestamp }
+            : item
+        )
+      );
+      showToast('تحویل سفارش ثبت شد و وضعیت آن به «پایان» تغییر یافت.');
+    } else {
+      showToast('اطلاعات ارسال و بارگیری ذخیره شد.');
+    }
+  };
+
+  const sheetCount = React.useMemo(
+    () => getRecordsForUnitStage(managementRecords, 'ورق سازی').length,
+    [managementRecords]
+  );
+  const cartonCount = React.useMemo(
+    () => getRecordsForUnitStage(managementRecords, 'کارتن سازی').length,
+    [managementRecords]
+  );
+  const shippingCount = React.useMemo(
+    () => getRecordsForUnitStage(managementRecords, 'ارسال').length,
+    [managementRecords]
+  );
 
   return (
     <div className="flex min-h-screen w-full bg-[#FAFAFA] text-[#1E293B] dark:bg-[#0F172A] dark:text-slate-100">
@@ -329,6 +472,9 @@ export default function App() {
         onSelectPage={setActivePage}
         plannedCount={records.length}
         managementCount={managementRecords.length}
+        sheetCount={sheetCount}
+        cartonCount={cartonCount}
+        shippingCount={shippingCount}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -348,6 +494,30 @@ export default function App() {
               onQuickUpdateManagementStage={handleQuickUpdateManagementStage}
               onDeleteManagementRecord={handleDeleteManagementRecord}
               onNavigateToProductionPlanning={() => setActivePage('production_planning')}
+            />
+          ) : activePage === 'sheet_management' ? (
+            <SheetMakingManagementView
+              orders={records}
+              managementRecords={managementRecords}
+              unitExecutions={unitExecutions}
+              onSaveSheetExecution={handleSaveSheetExecution}
+              onNavigateToPlanningManagement={() => setActivePage('planning_management')}
+            />
+          ) : activePage === 'carton_management' ? (
+            <CartonMakingManagementView
+              orders={records}
+              managementRecords={managementRecords}
+              unitExecutions={unitExecutions}
+              onSaveCartonExecution={handleSaveCartonExecution}
+              onNavigateToPlanningManagement={() => setActivePage('planning_management')}
+            />
+          ) : activePage === 'shipping_management' ? (
+            <ShippingManagementView
+              orders={records}
+              managementRecords={managementRecords}
+              unitExecutions={unitExecutions}
+              onSaveShippingExecution={handleSaveShippingExecution}
+              onNavigateToPlanningManagement={() => setActivePage('planning_management')}
             />
           ) : (
             <div className="mx-auto max-w-[1400px] space-y-5">
