@@ -1,0 +1,116 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --primary: #589bff;
+    --secondary: #af6ded;
+    --success: #22c58b;
+    --rose: #f45b9a;
+    --amber: #f59e0b;
+    --canvas-bg: #fafafa;
+    --surface-bg: #ffffff;
+    --border-hairline: #eeeeee;
+    --text-primary: #1e293b;
+    --text-muted: #8d9eb5;
+  }
+
+  .dark {
+    --canvas-bg: #0f172a;
+    --surface-bg: #162033;
+    --border-hairline: #233046;
+    --text-primary: #f1f5f9;
+    --text-muted: #94a3b8;
+  }
+
+  html {
+    font-family: 'Vazirmatn', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    direction: rtl;
+  }
+
+  body {
+    background-color: var(--canvas-bg);
+    color: var(--text-primary);
+    font-feature-settings: "tnum" 1;
+    margin: 0;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.meno-card {
+  background-color: var(--surface-bg);
+  border: 1px solid var(--border-hairline);
+  border-radius: 8px;
+  box-shadow: 0 2px 2px 0 rgba(0, 0, 0, 0.04);
+}
+
+.dark .meno-card {
+  box-shadow: 0 2px 4px 0 rgba(0, 0, 0, 0.25);
+}
+
+/* Subtle scrollbar styling */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(141, 158, 181, 0.35);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(141, 158, 181, 0.55);
+}
+
+.readonly-field {
+  background-color: #f1f6ff;
+  border-color: #d3e3ff;
+  color: #1e3a5f;
+  cursor: not-allowed;
+}
+
+.dark .readonly-field {
+  background-color: rgba(30, 41, 59, 0.85);
+  border-color: #334155;
+  color: #cbd5e1;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-root {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+}
+

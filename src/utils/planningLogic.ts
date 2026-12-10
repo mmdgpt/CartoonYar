@@ -1,0 +1,283 @@
+import type {
+  FeasibilityChoice,
+  ProductionPlanDraft,
+  ProductionStage,
+  ProductionStatusTone,
+} from '../types/productionPlanning.ts';
+
+export const CAN_PRODUCE_GREEN_OPTIONS = ['در صف تولید', 'تولید'] as const;
+
+export const CAN_PRODUCE_AMBER_OPTIONS = [
+  'کلیشه',
+  'قالب',
+  'پوستر',
+  'کلیشه و قالب',
+  'پوستر و قالب',
+  'کاغذ در حال تولید',
+] as const;
+
+export const CAN_PRODUCE_OPTIONS = [
+  ...CAN_PRODUCE_GREEN_OPTIONS,
+  ...CAN_PRODUCE_AMBER_OPTIONS,
+] as const;
+
+export const CANNOT_PRODUCE_OPTIONS = ['کاغذ', 'مالی'] as const;
+
+export const PRODUCTION_STAGES: ProductionStage[] = [
+  'ورق سازی',
+  'کارتن سازی',
+  'ارسال',
+  'پایان',
+];
+
+export const JALALI_MONTH_NAMES = [
+  'فروردین',
+  'اردیبهشت',
+  'خرداد',
+  'تیر',
+  'مرداد',
+  'شهریور',
+  'مهر',
+  'آبان',
+  'آذر',
+  'دی',
+  'بهمن',
+  'اسفند',
+] as const;
+
+const PERSIAN_DIGITS = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'];
+
+export function toPersianDigits(value: string | number): string {
+  return String(value).replace(/\d/g, (digit) => PERSIAN_DIGITS[Number(digit)] ?? digit);
+}
+
+export function normalizeDigits(value: string): string {
+  return value
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+}
+
+export function formatNumberFa(value: number, maxFractionDigits = 0): string {
+  if (!Number.isFinite(value)) return '۰';
+  const formatted = new Intl.NumberFormat('en-US', {
+    maximumFractionDigits: maxFractionDigits,
+    minimumFractionDigits: 0,
+  }).format(value);
+  return toPersianDigits(formatted);
+}
+
+export function getSubOptionsForFeasibility(feasibility: FeasibilityChoice): readonly string[] {
+  if (feasibility === 'can_produce') return CAN_PRODUCE_OPTIONS;
+  if (feasibility === 'cannot_produce') return CANNOT_PRODUCE_OPTIONS;
+  return [];
+}
+
+export function requiresCoordination(
+  feasibility: FeasibilityChoice,
+  subOption: string
+): boolean {
+  return (
+    feasibility === 'can_produce' &&
+    (CAN_PRODUCE_AMBER_OPTIONS as readonly string[]).includes(subOption)
+  );
+}
+
+export function getProductionStatusTone(
+  feasibility: FeasibilityChoice,
+  subOption: string
+): ProductionStatusTone | null {
+  if (feasibility === 'cannot_produce') {
+    return 'red';
+  }
+  if (feasibility === 'can_produce') {
+    if ((CAN_PRODUCE_GREEN_OPTIONS as readonly string[]).includes(subOption)) {
+      return 'green';
+    }
+    if ((CAN_PRODUCE_AMBER_OPTIONS as readonly string[]).includes(subOption)) {
+      return 'amber';
+    }
+  }
+  return null;
+}
+
+export function isJalaliLeapYear(year: number): boolean {
+  const mod = year % 33;
+  return [1, 5, 9, 13, 17, 22, 26, 30].includes(mod);
+}
+
+export function getJalaliMonthDays(year: number, month: number): number {
+  if (month <= 6) return 31;
+  if (month <= 11) return 30;
+  return isJalaliLeapYear(year) ? 30 : 29;
+}
+
+export function isValidJalaliDateString(value: string): boolean {
+  const normalized = normalizeDigits(value).trim();
+  const match = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(normalized);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1300 || year > 1500) return false;
+  if (month < 1 || month > 12) return false;
+  const maxDay = getJalaliMonthDays(year, month);
+  return day >= 1 && day <= maxDay;
+}
+
+export function parseJalaliDate(value: string): { year: number; month: number; day: number } {
+  const normalized = normalizeDigits(value).trim();
+  const match = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(normalized);
+  if (match) {
+    const year = Number(match[1]);
+    const month = Math.min(12, Math.max(1, Number(match[2])));
+    const maxDay = getJalaliMonthDays(year, month);
+    const day = Math.min(maxDay, Math.max(1, Number(match[3])));
+    if (year >= 1300 && year <= 1500) {
+      return { year, month, day };
+    }
+  }
+  return { year: 1405, month: 9, day: 15 };
+}
+
+export function formatJalaliDateFa(year: number, month: number, day: number): string {
+  const mm = String(month).padStart(2, '0');
+  const dd = String(day).padStart(2, '0');
+  return toPersianDigits(`${year}/${mm}/${dd}`);
+}
+
+export function validatePlanningSubmission(draft: ProductionPlanDraft): string[] {
+  const errors: string[] = [];
+
+  if (!draft.pdfData) {
+    errors.push('لطفاً ابتدا فایل اکسل (.xlsx / .xls) «دستور تولید» را آپلود کنید یا فایل نمونه را بارگذاری نمایید.');
+  }
+
+  if (!draft.customerRequiredDate.trim()) {
+    errors.push('وارد کردن «تاریخ نیاز مشتری» الزامی است.');
+  } else if (!isValidJalaliDateString(draft.customerRequiredDate)) {
+    errors.push('فرمت «تاریخ نیاز مشتری» باید شمسی و به‌صورت ۱۴۰۵/۰۹/۲۵ باشد.');
+  }
+
+  if (draft.feasibility !== 'can_produce' && draft.feasibility !== 'cannot_produce') {
+    errors.push('انتخاب وضعیت «امکان تولید» (دارد / ندارد) الزامی است.');
+  } else {
+    const validSubOptions = getSubOptionsForFeasibility(draft.feasibility);
+    if (!draft.subOption.trim()) {
+      errors.push(
+        draft.feasibility === 'can_produce'
+          ? 'انتخاب یکی از ۸ گزینه وضعیت تولید الزامی است.'
+          : 'انتخاب دلیل عدم امکان تولید (کاغذ یا مالی) الزامی است.'
+      );
+    } else if (!validSubOptions.includes(draft.subOption)) {
+      errors.push('گزینه انتخاب‌شده با وضعیت امکان تولید همخوانی ندارد.');
+    }
+  }
+
+  return errors;
+}
+
+export function createEmptyDraft(): ProductionPlanDraft {
+  return {
+    sourceFileName: '',
+    pdfData: null,
+    customerRequiredDate: '',
+    feasibility: '',
+    subOption: '',
+    coordinationNotes: '',
+  };
+}
+
+export const MACHINE_GROUPS = [
+  {
+    id: 'sheet-cutting',
+    title: 'ورق و برش',
+    machines: ['ورق سازی', 'برش', 'اَره', 'چاک لنگ'],
+  },
+  {
+    id: 'print-lamination',
+    title: 'چاپ و لمینت',
+    machines: [
+      'فلکسو 4 رنگ',
+      'فلکسو 5 رنگ',
+      'روتاری 4 رنگ',
+      'روتاری 5 رنگ',
+      'لمینت 1',
+      'لمینت 2',
+    ],
+  },
+  {
+    id: 'diecut',
+    title: 'دایکات',
+    machines: ['دایکات فکی', 'دایکات پینگ پونگی'],
+  },
+  {
+    id: 'glue-staple-packaging',
+    title: 'چسب و منگنه و بسته‌بندی',
+    machines: [
+      'چسب 1',
+      'چسب 2',
+      'چسب نیمه اتوماتیک',
+      'منگنه 1',
+      'منگنه 2',
+      'بسته بندی',
+    ],
+  },
+] as const;
+
+export const ALL_PRODUCTION_MACHINES: readonly string[] = MACHINE_GROUPS.flatMap(
+  (group) => group.machines
+);
+
+function normalizeSearchToken(value: string): string {
+  return normalizeDigits(value)
+    .replace(/\u0643/g, 'ک')
+    .replace(/[\u064A\u0649\u06CC]/g, 'ی')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+export function filterOrdersForManagement<
+  T extends {
+    pdfData: {
+      headerSpecs: {
+        proformaNumber: string;
+        productCode: string;
+        customerName: string;
+        cartonName: string;
+      };
+    };
+  },
+>(orders: readonly T[], query: string): T[] {
+  const q = normalizeSearchToken(query);
+  if (!q) return [...orders];
+  return orders.filter((order) => {
+    const h = order.pdfData.headerSpecs;
+    return (
+      normalizeSearchToken(h.proformaNumber).includes(q) ||
+      normalizeSearchToken(h.productCode).includes(q) ||
+      normalizeSearchToken(h.customerName).includes(q) ||
+      normalizeSearchToken(h.cartonName).includes(q)
+    );
+  });
+}
+
+export function validatePlanningManagementSubmission(
+  selectedOrderId: string,
+  stage: ProductionStage | '',
+  selectedMachines: readonly string[]
+): string[] {
+  const errors: string[] = [];
+  if (!selectedOrderId.trim()) {
+    errors.push('انتخاب یکی از سفارش‌های ثبت‌شده در «برنامه ریزی تولید» الزامی است.');
+  }
+  if (!PRODUCTION_STAGES.includes(stage as ProductionStage)) {
+    errors.push('انتخاب «موقعیت تولید» (ورق سازی، کارتن سازی، ارسال یا پایان) الزامی است.');
+  }
+  const validSet = new Set(ALL_PRODUCTION_MACHINES);
+  const validSelected = selectedMachines.filter((m) => validSet.has(m));
+  if (validSelected.length === 0) {
+    errors.push('انتخاب حداقل یک ایستگاه یا دستگاه از لیست ۱۸ گانه الزامی است.');
+  }
+  return errors;
+}

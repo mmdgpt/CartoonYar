@@ -1,0 +1,360 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import * as XLSX from 'xlsx';
+import {
+  ALL_PRODUCTION_MACHINES,
+  CANNOT_PRODUCE_OPTIONS,
+  CAN_PRODUCE_AMBER_OPTIONS,
+  CAN_PRODUCE_GREEN_OPTIONS,
+  CAN_PRODUCE_OPTIONS,
+  MACHINE_GROUPS,
+  PRODUCTION_STAGES,
+  createEmptyDraft,
+  filterOrdersForManagement,
+  formatJalaliDateFa,
+  getProductionStatusTone,
+  getSubOptionsForFeasibility,
+  isValidJalaliDateString,
+  requiresCoordination,
+  validatePlanningManagementSubmission,
+  validatePlanningSubmission,
+} from './planningLogic.ts';
+import {
+  SAMPLE_PRODUCTION_ORDER_DATA,
+  normalizeExtractedProductionOrder,
+} from './pdfExtractor.ts';
+import {
+  PRICING_BACKUP_SHEET_NAME,
+  PRODUCTION_SHEET_NAME,
+  buildSampleProductionOrderWorkbookBytes,
+  extractProductionOrderFromExcelBuffer,
+  parseProductionOrderFromExcelBuffer,
+} from './excelExtractor.ts';
+
+describe('Production Order Planning Logic & Exact Excel Coordinate Extraction', () => {
+  it('exposes exact 8 options for can_produce and 2 options for cannot_produce', () => {
+    assert.deepEqual([...CAN_PRODUCE_GREEN_OPTIONS], ['در صف تولید', 'تولید']);
+    assert.deepEqual(
+      [...CAN_PRODUCE_AMBER_OPTIONS],
+      ['کلیشه', 'قالب', 'پوستر', 'کلیشه و قالب', 'پوستر و قالب', 'کاغذ در حال تولید']
+    );
+    assert.equal(CAN_PRODUCE_OPTIONS.length, 8);
+    assert.deepEqual([...getSubOptionsForFeasibility('can_produce')], [...CAN_PRODUCE_OPTIONS]);
+    assert.deepEqual([...CANNOT_PRODUCE_OPTIONS], ['کاغذ', 'مالی']);
+    assert.deepEqual([...getSubOptionsForFeasibility('cannot_produce')], ['کاغذ', 'مالی']);
+    assert.deepEqual([...PRODUCTION_STAGES], ['ورق سازی', 'کارتن سازی', 'ارسال', 'پایان']);
+  });
+
+  it('computes green/amber/red status tones and coordination warning flags accurately', () => {
+    assert.equal(getProductionStatusTone('can_produce', 'در صف تولید'), 'green');
+    assert.equal(getProductionStatusTone('can_produce', 'تولید'), 'green');
+    assert.equal(requiresCoordination('can_produce', 'در صف تولید'), false);
+    assert.equal(requiresCoordination('can_produce', 'تولید'), false);
+
+    for (const amberOpt of CAN_PRODUCE_AMBER_OPTIONS) {
+      assert.equal(getProductionStatusTone('can_produce', amberOpt), 'amber');
+      assert.equal(requiresCoordination('can_produce', amberOpt), true);
+    }
+
+    assert.equal(getProductionStatusTone('cannot_produce', 'کاغذ'), 'red');
+    assert.equal(getProductionStatusTone('cannot_produce', 'مالی'), 'red');
+    assert.equal(requiresCoordination('cannot_produce', 'کاغذ'), false);
+  });
+
+  it('validates all required planning fields while keeping coordinationNotes optional', () => {
+    const empty = createEmptyDraft();
+    const emptyErrors = validatePlanningSubmission(empty);
+    assert.equal(emptyErrors.length, 3);
+
+    const invalidDate = validatePlanningSubmission({
+      sourceFileName: 'order.xlsx',
+      pdfData: SAMPLE_PRODUCTION_ORDER_DATA,
+      customerRequiredDate: '1405/13/99',
+      feasibility: 'can_produce',
+      subOption: 'کلیشه و قالب',
+      coordinationNotes: '',
+    });
+    assert.equal(invalidDate.length, 1);
+
+    const validAmberWithoutNotes = validatePlanningSubmission({
+      sourceFileName: 'order.xlsx',
+      pdfData: SAMPLE_PRODUCTION_ORDER_DATA,
+      customerRequiredDate: '۱۴۰۵/۰۹/۲۸',
+      feasibility: 'can_produce',
+      subOption: 'کلیشه و قالب',
+      coordinationNotes: '',
+    });
+    assert.deepEqual(validAmberWithoutNotes, []);
+
+    const mismatchErrors = validatePlanningSubmission({
+      sourceFileName: 'order.xlsx',
+      pdfData: SAMPLE_PRODUCTION_ORDER_DATA,
+      customerRequiredDate: '۱۴۰۵/۰۹/۲۸',
+      feasibility: 'cannot_produce',
+      subOption: 'کلیشه',
+      coordinationNotes: '',
+    });
+    assert.equal(mismatchErrors.length, 1);
+  });
+
+  it('round-trips complete sample workbook via exact sheet دستور تولید ورق coordinates', () => {
+    const xlsxBytes = buildSampleProductionOrderWorkbookBytes(SAMPLE_PRODUCTION_ORDER_DATA);
+    const result = extractProductionOrderFromExcelBuffer(xlsxBytes);
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+
+    assert.equal(result.sheetName, PRODUCTION_SHEET_NAME);
+    assert.equal(result.usedPricingBackup, false);
+    assert.equal(result.data.headerSpecs.orderDate, SAMPLE_PRODUCTION_ORDER_DATA.headerSpecs.orderDate);
+    assert.equal(result.data.headerSpecs.productCode, SAMPLE_PRODUCTION_ORDER_DATA.headerSpecs.productCode);
+    assert.equal(result.data.headerSpecs.proformaNumber, SAMPLE_PRODUCTION_ORDER_DATA.headerSpecs.proformaNumber);
+    assert.equal(result.data.sheetSpecs.layersTable.length, 5);
+    assert.deepEqual(result.data.sheetSpecs.layersTable, SAMPLE_PRODUCTION_ORDER_DATA.sheetSpecs.layersTable);
+    assert.deepEqual(result.data.conversionSpecs.clicheColumns, SAMPLE_PRODUCTION_ORDER_DATA.conversionSpecs.clicheColumns);
+    assert.deepEqual(result.data.conversionSpecs.secondLathColumns, SAMPLE_PRODUCTION_ORDER_DATA.conversionSpecs.secondLathColumns);
+    assert.equal(result.data.packagingAndFooter.totalAreaM2, '3,237');
+    assert.equal(result.data.packagingAndFooter.totalGsm, '444');
+  });
+
+  it('extracts EVERY exact cell coordinate, falls back to فرم قیمت کارتن معمولی E40/M38, and cleans 0/errors/empty', () => {
+    const ws: XLSX.WorkSheet = {
+      // Header
+      M2: { t: 's', v: '1405.10.12' },
+      I3: { t: 's', v: '309011' },
+      O3: { t: 's', v: 'غیررسمی' },
+      D4: { t: 's', v: 'صنایع غذایی پارس' },
+      I4: { t: 's', v: 'کارتن صادراتی ۵ لایه' },
+      O4: { t: 's', v: '4580' },
+      E5: { t: 'n', v: 8400 },
+      I5: { t: 's', v: '1405/10/25' },
+      N5: { t: 's', v: 'به عهده خریدار' },
+      E6: { t: 's', v: 'تهران - شهرک صنعتی عباس آباد' },
+      N6: { t: 's', v: '09121112233' },
+
+      // Sheet specs
+      D9: { t: 's', v: 'BC' },
+      G9: { t: 's', v: 'دایکاتی 5 لایه' },
+      O9: { t: 's', v: '5لایه' },
+      N11: { t: 's', v: '40.00' },
+      L11: { t: 's', v: '30.00' },
+      J11: { t: 's', v: '25.00' },
+      H11: { t: 's', v: '55.00' },
+      N14: { t: 's', v: '142.50' },
+      L14: { t: 's', v: '56.00' },
+      E16: { t: 'n', v: 4200 },
+      N17: { t: 's', v: '145.00' },
+      L17: { t: 's', v: '115.00' },
+      E19: { t: 'e', v: 0x23, w: '#REF!' }, // Excel error -> "-"
+      I19: { t: 's', v: '#DIV/0!' },        // Error string -> "-"
+      M19: { t: 's', v: 'BC' },
+
+      // 5-layer table (RTL: N=رویه, L=فلوت E/B, J=لایه میانی, H=فلوت C, F=زیره)
+      N21: { t: 's', v: 'سفید 150 گرم' },
+      N22: { t: 'n', v: 115 },
+      L21: { t: 'n', v: 0 }, // 0 in paper layer -> "-"
+      L22: { t: 'n', v: 0 },
+      J21: { t: 's', v: 'تست لاینر 125' },
+      J22: { t: 'n', v: 115 },
+      H21: { t: 'e', v: 0x07, w: '#N/A' }, // Excel error -> "-"
+      H22: { t: 's', v: '#VALUE!' },
+      F21: { t: 's', v: 'کرافت 140' },
+      F22: { t: 'n', v: 115 },
+
+      // Conversion specs
+      G24: { t: 's', v: 'کلیشه جدید باید تا فردا ساخته شود' },
+      D26: { t: 's', v: '5512' },
+      F26: { t: 'n', v: 0 }, // 0 in cliche -> "-"
+      H26: { t: 's', v: '5514' },
+      D27: { t: 's', v: 'آبی' },
+      F27: { t: 'n', v: 0 },
+      H27: { t: 's', v: 'مشکی' },
+      O26: { t: 's', v: 'Q-904' },
+      O27: { t: 's', v: 'تخت' },
+      D29: { t: 's', v: '6610' },
+      D30: { t: 's', v: 'قرمز' },
+      F29: { t: 'n', v: 0 },
+
+      // 6 conversion operations (* active, - inactive)
+      D34: { t: 's', v: '*' }, E34: { t: 's', v: '-' }, // چاپ: دارد
+      F34: { t: 's', v: '-' }, G34: { t: 's', v: '*' }, // لب چسب/منگنه: منگنه
+      H34: { t: 's', v: '*' }, I34: { t: 's', v: '-' }, // لوگو: دارد
+      J34: { t: 's', v: '-' }, K34: { t: 's', v: '*' }, // آرم استاندارد: ندارد
+      L34: { t: 's', v: '*' }, M34: { t: 's', v: '-' }, // دسته: دارد
+      N34: { t: 's', v: '-' }, O34: { t: 's', v: '*' }, // پانچ: ندارد
+
+      // Packaging & signatures (O47/P47 intentionally empty/0 to test backup sheet!)
+      E39: { t: 'n', v: 15 },
+      L39: { t: 's', v: '-' }, N39: { t: 's', v: '*' }, // پالت کشی: ندارد
+      D42: { t: 's', v: 'ارسال با تسمه بسته بندی' },
+      G45: { t: 's', v: 'خانم محمدی' },
+      M45: { t: 's', v: 'آقای رضایی' },
+      O47: { t: 'n', v: 0 },
+      // P47 omitted (undefined)
+      '!ref': 'A1:P48',
+    };
+
+    const pricingWs: XLSX.WorkSheet = {
+      E40: { t: 's', v: '4,910' },
+      M38: { t: 's', v: '652' },
+      '!ref': 'A1:P45',
+    };
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, PRODUCTION_SHEET_NAME);
+    XLSX.utils.book_append_sheet(wb, pricingWs, PRICING_BACKUP_SHEET_NAME);
+    const bytes = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer);
+
+    const res = extractProductionOrderFromExcelBuffer(bytes);
+    assert.equal(res.ok, true);
+    if (!res.ok) return;
+
+    assert.equal(res.usedPricingBackup, true);
+    const d = res.data;
+
+    assert.equal(d.headerSpecs.orderDate, '1405.10.12');
+    assert.equal(d.headerSpecs.productCode, '309011');
+    assert.equal(d.headerSpecs.proformaType, 'غیررسمی');
+    assert.equal(d.headerSpecs.customerName, 'صنایع غذایی پارس');
+    assert.equal(d.headerSpecs.cartonName, 'کارتن صادراتی ۵ لایه');
+    assert.equal(d.headerSpecs.proformaNumber, '4580');
+    assert.equal(d.headerSpecs.requestedQty, '8400');
+    assert.equal(d.headerSpecs.formRequiredDate, '1405/10/25');
+    assert.equal(d.headerSpecs.shippingCost, 'به عهده خریدار');
+    assert.equal(d.headerSpecs.shippingAddress, 'تهران - شهرک صنعتی عباس آباد');
+    assert.equal(d.headerSpecs.contactPhone, '09121112233');
+
+    assert.equal(d.sheetSpecs.sheetComposition, 'BC');
+    assert.equal(d.sheetSpecs.cartonTypeSummary, 'دایکاتی 5 لایه');
+    assert.equal(d.sheetSpecs.layerCount, '5لایه');
+    assert.equal(d.sheetSpecs.externalLengthCm, '40.00');
+    assert.equal(d.sheetSpecs.externalWidthCm, '30.00');
+    assert.equal(d.sheetSpecs.externalHeightCm, '25.00');
+    assert.equal(d.sheetSpecs.externalSheetCm, '55.00');
+    assert.equal(d.sheetSpecs.dieCutLengthCm, '142.50');
+    assert.equal(d.sheetSpecs.dieCutWidthCm, '56.00');
+    assert.equal(d.sheetSpecs.sheetCount, '4200');
+    assert.equal(d.sheetSpecs.sheetLengthCm, '145.00');
+    assert.equal(d.sheetSpecs.sheetWidthCm, '115.00');
+    assert.equal(d.sheetSpecs.topFlapCm, '-');
+    assert.equal(d.sheetSpecs.bottomFlapCm, '-');
+    assert.equal(d.sheetSpecs.fluteType, 'BC');
+
+    assert.equal(d.sheetSpecs.layersTable[0]?.paperDescription, 'سفید 150 گرم');
+    assert.equal(d.sheetSpecs.layersTable[0]?.paperWidthCm, '115');
+    assert.equal(d.sheetSpecs.layersTable[1]?.paperDescription, '-');
+    assert.equal(d.sheetSpecs.layersTable[1]?.paperWidthCm, '-');
+    assert.equal(d.sheetSpecs.layersTable[2]?.paperDescription, 'تست لاینر 125');
+    assert.equal(d.sheetSpecs.layersTable[3]?.paperDescription, '-');
+    assert.equal(d.sheetSpecs.layersTable[3]?.paperWidthCm, '-');
+    assert.equal(d.sheetSpecs.layersTable[4]?.paperDescription, 'کرافت 140');
+
+    assert.equal(d.conversionSpecs.newClicheWarning, 'کلیشه جدید باید تا فردا ساخته شود');
+    assert.equal(d.conversionSpecs.clicheColumns[0]?.clicheCode, '5512');
+    assert.equal(d.conversionSpecs.clicheColumns[0]?.colorName, 'آبی');
+    assert.equal(d.conversionSpecs.clicheColumns[1]?.clicheCode, '-');
+    assert.equal(d.conversionSpecs.clicheColumns[1]?.colorName, '-');
+    assert.equal(d.conversionSpecs.clicheColumns[2]?.clicheCode, '5514');
+    assert.equal(d.conversionSpecs.clicheColumns[2]?.colorName, 'مشکی');
+    assert.equal(d.conversionSpecs.dieCode, 'Q-904');
+    assert.equal(d.conversionSpecs.dieType, 'تخت');
+    assert.equal(d.conversionSpecs.secondLathColumns[0]?.clicheCode, '6610');
+    assert.equal(d.conversionSpecs.secondLathColumns[0]?.colorName, 'قرمز');
+    assert.equal(d.conversionSpecs.secondLathColumns[1]?.clicheCode, '-');
+
+    assert.equal(d.conversionSpecs.hasPrint, true);
+    assert.equal(d.conversionSpecs.glueOrStaple, 'منگنه');
+    assert.equal(d.conversionSpecs.hasMohammadLogo, true);
+    assert.equal(d.conversionSpecs.hasStandardMark, false);
+    assert.equal(d.conversionSpecs.hasHandle, true);
+    assert.equal(d.conversionSpecs.hasPunch, false);
+
+    assert.equal(d.packagingAndFooter.unitsPerPack, '15');
+    assert.equal(d.packagingAndFooter.hasPalletizing, false);
+    assert.equal(d.packagingAndFooter.notes, 'ارسال با تسمه بسته بندی');
+    assert.equal(d.packagingAndFooter.preparedBySignature, 'خانم محمدی');
+    assert.equal(d.packagingAndFooter.approvedBySignature, 'آقای رضایی');
+    assert.equal(d.packagingAndFooter.totalAreaM2, '4,910');
+    assert.equal(d.packagingAndFooter.totalGsm, '652');
+  });
+
+  it('returns clear error when دستور تولید ورق sheet is missing and handles Jalali dates', () => {
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([['test', '123']]);
+    XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+    const bytes = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer);
+
+    const res = extractProductionOrderFromExcelBuffer(bytes);
+    assert.equal(res.ok, false);
+    assert.equal(parseProductionOrderFromExcelBuffer(bytes), null);
+
+    const normalized = normalizeExtractedProductionOrder({ headerSpecs: { customerName: 'آزمایشی' } });
+    assert.equal(normalized.headerSpecs.customerName, 'آزمایشی');
+    assert.equal(normalized.sheetSpecs.layersTable.length, 5);
+
+    assert.equal(isValidJalaliDateString('۱۴۰۵/۰۹/۲۵'), true);
+    assert.equal(isValidJalaliDateString('1405/12/29'), true);
+    assert.equal(isValidJalaliDateString('1405/12/30'), false);
+    assert.equal(formatJalaliDateFa(1405, 9, 25), '۱۴۰۵/۰۹/۲۵');
+  });
+
+  it('exposes exact 18 production machines in 4 groups, filters orders, and validates management submission', () => {
+    assert.equal(MACHINE_GROUPS.length, 4);
+    assert.equal(ALL_PRODUCTION_MACHINES.length, 18);
+    assert.deepEqual([...ALL_PRODUCTION_MACHINES], [
+      'ورق سازی',
+      'برش',
+      'اَره',
+      'چاک لنگ',
+      'فلکسو 4 رنگ',
+      'فلکسو 5 رنگ',
+      'روتاری 4 رنگ',
+      'روتاری 5 رنگ',
+      'لمینت 1',
+      'لمینت 2',
+      'دایکات فکی',
+      'دایکات پینگ پونگی',
+      'چسب 1',
+      'چسب 2',
+      'چسب نیمه اتوماتیک',
+      'منگنه 1',
+      'منگنه 2',
+      'بسته بندی',
+    ]);
+
+    const orders = [
+      {
+        id: 'o1',
+        pdfData: SAMPLE_PRODUCTION_ORDER_DATA,
+      },
+      {
+        id: 'o2',
+        pdfData: {
+          ...SAMPLE_PRODUCTION_ORDER_DATA,
+          headerSpecs: {
+            ...SAMPLE_PRODUCTION_ORDER_DATA.headerSpecs,
+            proformaNumber: '4580',
+            productCode: '309011',
+            customerName: 'صنایع غذایی پارس',
+            cartonName: 'کارتن صادراتی خرما',
+          },
+        },
+      },
+    ];
+
+    assert.equal(filterOrdersForManagement(orders, '').length, 2);
+    assert.equal(filterOrdersForManagement(orders, '۴۵۸۰')[0]?.id, 'o2');
+    assert.equal(filterOrdersForManagement(orders, '2018011')[0]?.id, 'o1');
+    assert.equal(filterOrdersForManagement(orders, 'پارس')[0]?.id, 'o2');
+    assert.equal(filterOrdersForManagement(orders, 'گلستان')[0]?.id, 'o1');
+
+    assert.equal(validatePlanningManagementSubmission('', '', []).length, 3);
+    assert.equal(validatePlanningManagementSubmission('o1', '', []).length, 2);
+    assert.equal(validatePlanningManagementSubmission('o1', 'ورق سازی', []).length, 1);
+    assert.equal(validatePlanningManagementSubmission('o1', '', ['ورق سازی']).length, 1);
+    assert.equal(validatePlanningManagementSubmission('', 'کارتن سازی', ['ورق سازی']).length, 1);
+    assert.deepEqual(
+      validatePlanningManagementSubmission('o1', 'کارتن سازی', ['ورق سازی', 'فلکسو 4 رنگ']),
+      []
+    );
+  });
+});

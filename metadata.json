@@ -1,0 +1,6 @@
+{
+  "name": "کارتن‌یار | مدیریت روند کار کارتن و کاغذسازی",
+  "description": "سیستم یکپارچه مدیریت سفارش‌های تولید، مراحل خط کارتن‌سازی و موجودی انبار کاغذ و رول.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
