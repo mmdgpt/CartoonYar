@@ -36,7 +36,17 @@ import { SheetMakingManagementView } from './components/SheetMakingManagementVie
 import { CartonMakingManagementView } from './components/CartonMakingManagementView';
 import { ShippingManagementView } from './components/ShippingManagementView';
 import { LoginView } from './components/LoginView';
+import { AdminSetupView } from './components/AdminSetupView';
 import { MemberManagementView } from './components/MemberManagementView';
+import {
+  authenticateLocalUser,
+  claimLocalInitialAdmin,
+  createLocalMember,
+  deleteLocalMember,
+  listLocalMembers,
+  needsLocalAdminSetup,
+  updateLocalMember,
+} from './utils/localAuthStore';
 
 const STORAGE_KEY = 'kartonyar_production_order_planning_v1';
 const MANAGEMENT_STORAGE_KEY = 'kartonyar_planning_management_v1';
@@ -104,6 +114,7 @@ export default function App() {
 
   // Auth session held strictly in JS/React memory (never persisted to localStorage)
   const [authStatusLoading, setAuthStatusLoading] = React.useState(true);
+  const [authMode, setAuthMode] = React.useState<'server' | 'local'>('server');
   const [needsAdminSetup, setNeedsAdminSetup] = React.useState(false);
   const [authToken, setAuthToken] = React.useState<string | null>(null);
   const [currentUser, setCurrentUser] = React.useState<AuthUser | null>(null);
@@ -137,14 +148,28 @@ export default function App() {
   }, []);
 
   const refreshAuthStatus = React.useCallback(async () => {
+    setAuthStatusLoading(true);
     try {
-      const res = await fetch('/api/auth/status');
-      if (res.ok) {
-        const data = (await res.json()) as { needsAdminSetup?: boolean };
-        setNeedsAdminSetup(Boolean(data.needsAdminSetup));
+      const res = await fetch('/api/auth/status', {
+        headers: { Accept: 'application/json' },
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (!res.ok || !contentType.includes('application/json')) {
+        setAuthMode('local');
+        setNeedsAdminSetup(needsLocalAdminSetup());
+        return;
       }
+      const data = (await res.json()) as { needsAdminSetup?: boolean };
+      if (typeof data.needsAdminSetup !== 'boolean') {
+        setAuthMode('local');
+        setNeedsAdminSetup(needsLocalAdminSetup());
+        return;
+      }
+      setAuthMode('server');
+      setNeedsAdminSetup(data.needsAdminSetup);
     } catch {
-      // Keep default state
+      setAuthMode('local');
+      setNeedsAdminSetup(needsLocalAdminSetup());
     } finally {
       setAuthStatusLoading(false);
     }
@@ -154,22 +179,29 @@ export default function App() {
     void refreshAuthStatus();
   }, [refreshAuthStatus]);
 
-  const fetchMembers = React.useCallback(async (token: string) => {
-    setMembersLoading(true);
-    try {
-      const res = await fetch('/api/members', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { members?: AuthUser[] };
-        setMembers(Array.isArray(data.members) ? data.members : []);
+  const fetchMembers = React.useCallback(
+    async (token: string) => {
+      if (authMode === 'local') {
+        setMembers(listLocalMembers());
+        return;
       }
-    } catch {
-      // Ignore fetch errors
-    } finally {
-      setMembersLoading(false);
-    }
-  }, []);
+      setMembersLoading(true);
+      try {
+        const res = await fetch('/api/members', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { members?: AuthUser[] };
+          setMembers(Array.isArray(data.members) ? data.members : []);
+        }
+      } catch {
+        // Ignore fetch errors
+      } finally {
+        setMembersLoading(false);
+      }
+    },
+    [authMode]
+  );
 
   React.useEffect(() => {
     if (authToken && currentUser && hasPagePermission(currentUser, 'member_management')) {
@@ -186,6 +218,67 @@ export default function App() {
       if (fallback) setActivePage(fallback);
     }
   }, [currentUser, activePage]);
+
+  const handleSetupAdmin = async (payload: {
+    fullName: string;
+    username: string;
+    password: string;
+  }): Promise<{ ok: boolean; error?: string; token?: string; user?: AuthUser }> => {
+    if (authMode === 'local') {
+      const res = await claimLocalInitialAdmin(payload);
+      if (!res.ok) return { ok: false, error: res.error };
+      return { ok: true, token: res.token, user: res.user };
+    }
+
+    try {
+      const res = await fetch('/api/auth/setup-admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        token?: string;
+        user?: AuthUser;
+        error?: string;
+      };
+      if (!res.ok || !data.token || !data.user) {
+        return { ok: false, error: data.error || 'خطا در ثبت مدیر سامانه.' };
+      }
+      return { ok: true, token: data.token, user: data.user };
+    } catch {
+      return { ok: false, error: 'ارتباط با سرور برقرار نشد.' };
+    }
+  };
+
+  const handleLoginSubmit = async (payload: {
+    username: string;
+    password: string;
+  }): Promise<{ ok: boolean; error?: string; token?: string; user?: AuthUser }> => {
+    if (authMode === 'local') {
+      const res = await authenticateLocalUser(payload.username, payload.password);
+      if (!res.ok) return { ok: false, error: res.error };
+      return { ok: true, token: res.token, user: res.user };
+    }
+
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        token?: string;
+        user?: AuthUser;
+        error?: string;
+      };
+      if (!res.ok || !data.token || !data.user) {
+        return { ok: false, error: data.error || 'نام کاربری یا رمز عبور اشتباه است.' };
+      }
+      return { ok: true, token: data.token, user: data.user };
+    } catch {
+      return { ok: false, error: 'ارتباط با سرور برقرار نشد.' };
+    }
+  };
 
   const handleAuthenticated = (token: string, user: AuthUser) => {
     setAuthToken(token);
@@ -204,7 +297,7 @@ export default function App() {
     setCurrentUser(null);
     setMembers([]);
     setMobileMenuOpen(false);
-    if (tokenToRevoke) {
+    if (authMode === 'server' && tokenToRevoke) {
       try {
         await fetch('/api/auth/logout', {
           method: 'POST',
@@ -224,7 +317,14 @@ export default function App() {
     permissions: PermissionKey[];
     isActive: boolean;
   }): Promise<{ ok: boolean; error?: string }> => {
-    if (!authToken) return { ok: false, error: 'نشست کاربری معتبر نیست.' };
+    if (!authToken || !currentUser) return { ok: false, error: 'نشست کاربری معتبر نیست.' };
+    if (authMode === 'local') {
+      const result = await createLocalMember(payload);
+      if (!result.ok) return { ok: false, error: result.error };
+      setMembers((prev) => [result.member, ...prev]);
+      showToast(`عضو «${result.member.fullName}» با موفقیت ایجاد شد.`);
+      return { ok: true };
+    }
     try {
       const res = await fetch('/api/members', {
         method: 'POST',
@@ -256,7 +356,17 @@ export default function App() {
       isActive: boolean;
     }
   ): Promise<{ ok: boolean; error?: string }> => {
-    if (!authToken) return { ok: false, error: 'نشست کاربری معتبر نیست.' };
+    if (!authToken || !currentUser) return { ok: false, error: 'نشست کاربری معتبر نیست.' };
+    if (authMode === 'local') {
+      const result = await updateLocalMember(memberId, payload, currentUser.role);
+      if (!result.ok) return { ok: false, error: result.error };
+      setMembers((prev) => prev.map((m) => (m.id === memberId ? result.member : m)));
+      if (currentUser.id === memberId) {
+        setCurrentUser(result.member);
+      }
+      showToast(`اطلاعات و دسترسی‌های «${result.member.fullName}» به‌روزرسانی شد.`);
+      return { ok: true };
+    }
     try {
       const res = await fetch(`/api/members/${encodeURIComponent(memberId)}`, {
         method: 'PUT',
@@ -282,7 +392,14 @@ export default function App() {
   };
 
   const handleDeleteMember = async (memberId: string): Promise<{ ok: boolean; error?: string }> => {
-    if (!authToken) return { ok: false, error: 'نشست کاربری معتبر نیست.' };
+    if (!authToken || !currentUser) return { ok: false, error: 'نشست کاربری معتبر نیست.' };
+    if (authMode === 'local') {
+      const result = deleteLocalMember(memberId, currentUser.id);
+      if (!result.ok) return { ok: false, error: result.error };
+      setMembers((prev) => prev.filter((m) => m.id !== memberId));
+      showToast('عضو مورد نظر از سامانه حذف شد.');
+      return { ok: true };
+    }
     try {
       const res = await fetch(`/api/members/${encodeURIComponent(memberId)}`, {
         method: 'DELETE',
@@ -649,11 +766,24 @@ export default function App() {
   }
 
   if (!authToken || !currentUser) {
+    if (needsAdminSetup) {
+      return (
+        <AdminSetupView
+          authMode={authMode}
+          darkMode={darkMode}
+          onToggleDarkMode={() => setDarkMode((prev) => !prev)}
+          onSetupAdmin={handleSetupAdmin}
+          onAuthenticated={handleAuthenticated}
+        />
+      );
+    }
+
     return (
       <LoginView
-        needsAdminSetup={needsAdminSetup}
+        authMode={authMode}
         darkMode={darkMode}
         onToggleDarkMode={() => setDarkMode((prev) => !prev)}
+        onLogin={handleLoginSubmit}
         onAuthenticated={handleAuthenticated}
       />
     );

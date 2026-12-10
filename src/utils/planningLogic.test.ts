@@ -44,6 +44,16 @@ import {
   extractProductionOrderFromExcelBuffer,
   parseProductionOrderFromExcelBuffer,
 } from './excelExtractor.ts';
+import {
+  type StorageLike,
+  authenticateLocalUser,
+  claimLocalInitialAdmin,
+  createLocalMember,
+  deleteLocalMember,
+  listLocalMembers,
+  needsLocalAdminSetup,
+  updateLocalMember,
+} from './localAuthStore.ts';
 
 describe('Production Order Planning Logic & Exact Excel Coordinate Extraction', () => {
   it('exposes exact 8 options for can_produce and 2 options for cannot_produce', () => {
@@ -469,5 +479,88 @@ describe('Production Order Planning Logic & Exact Excel Coordinate Extraction', 
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('persists first-run admin setup and verifies PBKDF2 credentials cleanly in static-host local mode', async () => {
+    const map = new Map<string, string>();
+    const memoryStorage: StorageLike = {
+      getItem: (key) => map.get(key) ?? null,
+      setItem: (key, value) => {
+        map.set(key, value);
+      },
+    };
+
+    assert.equal(needsLocalAdminSetup(memoryStorage), true);
+
+    const setupRes = await claimLocalInitialAdmin(
+      {
+        fullName: 'مدیر اصلی کارتن محمد',
+        username: 'AdminMain',
+        password: 'MySecurePassword1',
+      },
+      memoryStorage
+    );
+    assert.equal(setupRes.ok, true);
+    if (!setupRes.ok) return;
+    assert.equal(setupRes.user.username, 'adminmain');
+    assert.equal(setupRes.user.role, 'admin');
+    assert.equal(needsLocalAdminSetup(memoryStorage), false);
+
+    // Ensure raw password is never persisted in storage
+    const storedRaw = map.get('kartonyar_local_auth_v1') ?? '';
+    assert.equal(storedRaw.includes('MySecurePassword1'), false);
+    assert.equal(storedRaw.includes('pbkdf2$120000$'), true);
+
+    // Second setup attempt must be rejected
+    const secondSetup = await claimLocalInitialAdmin(
+      {
+        fullName: 'متجاوز',
+        username: 'otheradmin',
+        password: 'AnotherPassword1',
+      },
+      memoryStorage
+    );
+    assert.equal(secondSetup.ok, false);
+
+    // Subsequent login succeeds with saved credentials and fails with wrong password
+    const goodLogin = await authenticateLocalUser('adminmain', 'MySecurePassword1', memoryStorage);
+    assert.equal(goodLogin.ok, true);
+    const badLogin = await authenticateLocalUser('adminmain', 'WrongPass', memoryStorage);
+    assert.equal(badLogin.ok, false);
+
+    // Create, update, and delete a regular member while protecting primary admin
+    const memberRes = await createLocalMember(
+      {
+        fullName: 'کاربر ارسال',
+        username: 'ship.op',
+        password: 'ShipPassword1',
+        permissions: ['shipping_management'],
+        isActive: true,
+      },
+      memoryStorage
+    );
+    assert.equal(memberRes.ok, true);
+    if (!memberRes.ok) return;
+    assert.equal(listLocalMembers(memoryStorage).length, 2);
+
+    const nonAdminEditAdmin = await updateLocalMember(
+      setupRes.user.id,
+      {
+        fullName: 'hacked',
+        username: 'adminmain',
+        permissions: ['shipping_management'],
+        isActive: false,
+      },
+      'member',
+      memoryStorage
+    );
+    assert.equal(nonAdminEditAdmin.ok, false);
+
+    const deleteAdmin = deleteLocalMember(setupRes.user.id, memberRes.member.id, memoryStorage);
+    assert.equal(deleteAdmin.ok, false);
+
+    const deleteMember = deleteLocalMember(memberRes.member.id, setupRes.user.id, memoryStorage);
+    assert.equal(deleteMember.ok, true);
+    assert.equal(listLocalMembers(memoryStorage).length, 1);
   });
 });
