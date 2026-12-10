@@ -23,6 +23,10 @@ const PAGE_META: Record<
     categoryLabel: 'بازرگانی',
     pageLabel: 'برنامه ریزی تولید',
   },
+  planning_dashboard: {
+    categoryLabel: 'برنامه ریزی',
+    pageLabel: 'داشبورد اختصاصی',
+  },
   planning_management: {
     categoryLabel: 'برنامه ریزی',
     pageLabel: 'مدیریت برنامه ریزی',

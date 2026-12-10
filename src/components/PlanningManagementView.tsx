@@ -37,6 +37,8 @@ import {
 interface PlanningManagementViewProps {
   orders: ProductionPlanRecord[];
   managementRecords: PlanningManagementRecord[];
+  initialOrderId?: string | null;
+  onConsumeInitialOrder?: () => void;
   onSaveManagementRecord: (
     order: ProductionPlanRecord,
     stage: ProductionStage,
@@ -162,6 +164,8 @@ function formatPaperCombinationSummary(order: ProductionPlanRecord): string {
 export function PlanningManagementView({
   orders,
   managementRecords,
+  initialOrderId,
+  onConsumeInitialOrder,
   onSaveManagementRecord,
   onQuickUpdateManagementStage,
   onDeleteManagementRecord,
@@ -184,28 +188,41 @@ export function PlanningManagementView({
     [orders, selectedOrderId]
   );
 
-  const handleSelectOrder = (nextOrderId: string) => {
-    setSelectedOrderId(nextOrderId);
-    setValidationErrors([]);
+  const handleSelectOrder = React.useCallback(
+    (nextOrderId: string) => {
+      setSelectedOrderId(nextOrderId);
+      setValidationErrors([]);
 
-    if (!nextOrderId) {
-      setSelectedStage('');
-      setSelectedMachines([]);
-      setEditingRecordId(null);
-      return;
-    }
+      if (!nextOrderId) {
+        setSelectedStage('');
+        setSelectedMachines([]);
+        setEditingRecordId(null);
+        return;
+      }
 
-    const existing = managementRecords.find((r) => r.orderId === nextOrderId);
-    if (existing) {
-      setSelectedStage(existing.stage);
-      setSelectedMachines(existing.selectedMachines);
-      setEditingRecordId(existing.id);
-    } else {
-      setSelectedStage('');
-      setSelectedMachines([]);
-      setEditingRecordId(null);
+      const existing = managementRecords.find((r) => r.orderId === nextOrderId);
+      if (existing) {
+        setSelectedStage(existing.stage);
+        setSelectedMachines(existing.selectedMachines);
+        setEditingRecordId(existing.id);
+      } else {
+        setSelectedStage('');
+        setSelectedMachines([]);
+        setEditingRecordId(null);
+      }
+    },
+    [managementRecords]
+  );
+
+  React.useEffect(() => {
+    if (!initialOrderId) return;
+    if (orders.some((o) => o.id === initialOrderId)) {
+      setSearchQuery('');
+      handleSelectOrder(initialOrderId);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
-  };
+    onConsumeInitialOrder?.();
+  }, [initialOrderId, orders, handleSelectOrder, onConsumeInitialOrder]);
 
   const handleToggleMachine = (machine: string) => {
     setValidationErrors([]);

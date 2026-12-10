@@ -31,6 +31,7 @@ import { ExcelUploadCard } from './components/ExcelUploadCard';
 import { ProductionOrderDetails } from './components/ProductionOrderDetails';
 import { ProductionDecisionForm } from './components/ProductionDecisionForm';
 import { PlannedOrdersTable } from './components/PlannedOrdersTable';
+import { PlanningDashboardView } from './components/PlanningDashboardView';
 import { PlanningManagementView } from './components/PlanningManagementView';
 import { SheetMakingManagementView } from './components/SheetMakingManagementView';
 import { CartonMakingManagementView } from './components/CartonMakingManagementView';
@@ -122,6 +123,9 @@ export default function App() {
   const [membersLoading, setMembersLoading] = React.useState(false);
 
   const [activePage, setActivePage] = React.useState<ActiveMenuPage>('member_management');
+  const [pendingManagementOrderId, setPendingManagementOrderId] = React.useState<string | null>(
+    null
+  );
   const [records, setRecords] = React.useState<ProductionPlanRecord[]>(initial.records);
   const [managementRecords, setManagementRecords] =
     React.useState<PlanningManagementRecord[]>(initialManagement);
@@ -797,6 +801,15 @@ export default function App() {
     }
   };
 
+  const handleOpenOrderInManagement = (orderId: string) => {
+    if (!hasPagePermission(currentUser, 'planning_management')) {
+      showToast('شما مجوز دسترسی به بخش «مدیریت برنامه ریزی» را ندارید.');
+      return;
+    }
+    setPendingManagementOrderId(orderId);
+    setActivePage('planning_management');
+  };
+
   const canAccessActivePage = hasPagePermission(currentUser, activePage);
 
   return (
@@ -846,10 +859,22 @@ export default function App() {
               onUpdateMember={handleUpdateMember}
               onDeleteMember={handleDeleteMember}
             />
+          ) : activePage === 'planning_dashboard' ? (
+            <PlanningDashboardView
+              orders={records}
+              managementRecords={managementRecords}
+              canAccessManagement={hasPagePermission(currentUser, 'planning_management')}
+              canAccessProductionPlanning={hasPagePermission(currentUser, 'production_planning')}
+              onOpenOrderInManagement={handleOpenOrderInManagement}
+              onNavigateToPlanningManagement={() => handleSelectPageSafe('planning_management')}
+              onNavigateToProductionPlanning={() => handleSelectPageSafe('production_planning')}
+            />
           ) : activePage === 'planning_management' ? (
             <PlanningManagementView
               orders={records}
               managementRecords={managementRecords}
+              initialOrderId={pendingManagementOrderId}
+              onConsumeInitialOrder={() => setPendingManagementOrderId(null)}
               onSaveManagementRecord={handleSaveManagementRecord}
               onQuickUpdateManagementStage={handleQuickUpdateManagementStage}
               onDeleteManagementRecord={handleDeleteManagementRecord}

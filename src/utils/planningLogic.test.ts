@@ -17,13 +17,18 @@ import {
   filterOrdersForManagement,
   formatJalaliDateFa,
   getDefaultPermittedPage,
+  getDefaultSortDirectionForPriority,
   getMachinesForUnit,
+  getOrderTotalAreaM2,
+  getOrderWidthCm,
   getProductionStatusTone,
   getRecordsForUnitStage,
   getSubOptionsForFeasibility,
   hasPagePermission,
   isValidJalaliDateString,
+  parseFlexibleJalaliSortKey,
   requiresCoordination,
+  sortOrdersByPlanningPriority,
   validatePlanningManagementSubmission,
   validatePlanningSubmission,
 } from './planningLogic.ts';
@@ -415,7 +420,7 @@ describe('Production Order Planning Logic & Exact Excel Coordinate Extraction', 
   });
 
   it('handles first-run admin setup, member RBAC permissions, token revocation, and permission helpers securely', () => {
-    assert.equal(PERMISSION_OPTIONS.length, 6);
+    assert.equal(PERMISSION_OPTIONS.length, 7);
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kartonyar-auth-test-'));
     try {
       const store = new AuthStore(tmpDir);
@@ -562,5 +567,103 @@ describe('Production Order Planning Logic & Exact Excel Coordinate Extraction', 
     const deleteMember = deleteLocalMember(memberRes.member.id, setupRes.user.id, memoryStorage);
     assert.equal(deleteMember.ok, true);
     assert.equal(listLocalMembers(memoryStorage).length, 1);
+  });
+
+  it('prioritizes planning dashboard orders accurately by width, commercial order date, customer required date, and total area', () => {
+    assert.equal(parseFlexibleJalaliSortKey('1405,07,28'), 14050728);
+    assert.equal(parseFlexibleJalaliSortKey('۱۴۰۵/۰۹/۰۵ - 14:20'), 14050905);
+    assert.equal(parseFlexibleJalaliSortKey('ثبت نشده'), null);
+
+    const makeOrder = (
+      id: string,
+      opts: {
+        width: string;
+        length?: string;
+        sheets?: string;
+        orderDate: string;
+        requiredDate: string;
+        totalArea: string;
+      }
+    ) => ({
+      id,
+      extractedAt: '۱۴۰۵/۰۹/۱۵ - ۱۰:۰۰',
+      customerRequiredDate: opts.requiredDate,
+      pdfData: {
+        ...SAMPLE_PRODUCTION_ORDER_DATA,
+        headerSpecs: {
+          ...SAMPLE_PRODUCTION_ORDER_DATA.headerSpecs,
+          orderDate: opts.orderDate,
+          formRequiredDate: 'ثبت نشده',
+        },
+        sheetSpecs: {
+          ...SAMPLE_PRODUCTION_ORDER_DATA.sheetSpecs,
+          sheetWidthCm: opts.width,
+          sheetLengthCm: opts.length ?? '120',
+          sheetCount: opts.sheets ?? '1000',
+          layersTable: SAMPLE_PRODUCTION_ORDER_DATA.sheetSpecs.layersTable.map((l) => ({
+            ...l,
+            paperWidthCm: '-',
+          })),
+        },
+        packagingAndFooter: {
+          ...SAMPLE_PRODUCTION_ORDER_DATA.packagingAndFooter,
+          totalAreaM2: opts.totalArea,
+        },
+      },
+    });
+
+    const orders = [
+      makeOrder('A', {
+        width: '95',
+        orderDate: '1405,08,10',
+        requiredDate: '۱۴۰۵/۰۹/۲۰',
+        totalArea: '3,200',
+      }),
+      makeOrder('B', {
+        width: '140',
+        orderDate: '1405,07,25',
+        requiredDate: '۱۴۰۵/۱۰/۰۱',
+        totalArea: '1,800',
+      }),
+      makeOrder('C', {
+        width: '115',
+        length: '150',
+        sheets: '4000',
+        orderDate: '1405,08,01',
+        requiredDate: '۱۴۰۵/۰۹/۱۲',
+        totalArea: '-', // fallback calculated: 1.5 * 1.15 * 4000 = 6900 m2
+      }),
+    ];
+
+    assert.equal(getOrderWidthCm(orders[1]), 140);
+    assert.equal(getOrderTotalAreaM2(orders[2]), 6900);
+
+    // 1. By width (default desc: widest first)
+    assert.equal(getDefaultSortDirectionForPriority('width'), 'desc');
+    assert.deepEqual(
+      sortOrdersByPlanningPriority(orders, 'width').map((o) => o.id),
+      ['B', 'C', 'A']
+    );
+
+    // 2. By commercial order date (default asc: oldest first)
+    assert.equal(getDefaultSortDirectionForPriority('order_date'), 'asc');
+    assert.deepEqual(
+      sortOrdersByPlanningPriority(orders, 'order_date').map((o) => o.id),
+      ['B', 'C', 'A']
+    );
+
+    // 3. By customer required date (default asc: earliest deadline first)
+    assert.equal(getDefaultSortDirectionForPriority('customer_required_date'), 'asc');
+    assert.deepEqual(
+      sortOrdersByPlanningPriority(orders, 'customer_required_date').map((o) => o.id),
+      ['C', 'A', 'B']
+    );
+
+    // 4. By total area (default desc: largest area first, including fallback calculation)
+    assert.equal(getDefaultSortDirectionForPriority('total_area'), 'desc');
+    assert.deepEqual(
+      sortOrdersByPlanningPriority(orders, 'total_area').map((o) => o.id),
+      ['C', 'A', 'B']
+    );
   });
 });

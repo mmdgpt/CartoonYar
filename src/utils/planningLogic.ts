@@ -350,6 +350,12 @@ export const PERMISSION_OPTIONS: readonly PermissionOptionItem[] = [
     description: 'آپلود اکسل دستور تولید، تاریخ نیاز مشتری و تعیین امکان تولید',
   },
   {
+    key: 'planning_dashboard',
+    category: 'برنامه ریزی',
+    label: 'داشبورد اختصاصی',
+    description: 'اولویت‌بندی سفارش‌ها (عرض، تاریخ ثبت، تاریخ نیاز، متراژ کل) و انتقال به مدیریت برنامه ریزی',
+  },
+  {
     key: 'planning_management',
     category: 'برنامه ریزی',
     label: 'مدیریت برنامه ریزی',
@@ -389,10 +395,201 @@ export function getDefaultPermittedPage(user: AuthUser | null): ActiveMenuPage |
   const ordered: ActiveMenuPage[] = [
     'member_management',
     'production_planning',
+    'planning_dashboard',
     'planning_management',
     'sheet_management',
     'carton_management',
     'shipping_management',
   ];
   return ordered.find((page) => user.permissions.includes(page)) ?? null;
+}
+
+export function parseNumericMetric(raw: string | number | null | undefined): number | null {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : null;
+  }
+  if (!raw) return null;
+  const normalized = normalizeDigits(String(raw))
+    .replace(/٬/g, '')
+    .replace(/,/g, '')
+    .replace(/٫/g, '.')
+    .trim();
+  if (!normalized || normalized === '-' || normalized === '—') return null;
+  const match = /-?\d+(?:\.\d+)?/.exec(normalized);
+  if (!match) return null;
+  const num = Number(match[0]);
+  return Number.isFinite(num) ? num : null;
+}
+
+export function parseFlexibleJalaliSortKey(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const normalized = normalizeDigits(String(raw)).trim();
+  if (!normalized || normalized === '-' || normalized === 'ثبت نشده') return null;
+
+  // Match YYYY/MM/DD, YYYY,MM,DD, YYYY-MM-DD, YYYY.MM.DD (also handle embedded time like "1405/09/15 - 10:30")
+  const match = /(\d{2,4})\s*[/,.\-]\s*(\d{1,2})\s*[/,.\-]\s*(\d{1,2})/.exec(normalized);
+  if (!match) return null;
+
+  let year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+
+  if (year < 100) {
+    year += 1400;
+  }
+  if (year < 1300 || year > 1500 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return null;
+  }
+  return year * 10000 + month * 100 + day;
+}
+
+export function getOrderWidthCm(order: {
+  pdfData: {
+    sheetSpecs: {
+      sheetWidthCm: string;
+      layersTable: Array<{ paperWidthCm: string }>;
+    };
+  };
+}): number | null {
+  const direct = parseNumericMetric(order.pdfData.sheetSpecs.sheetWidthCm);
+  if (direct !== null && direct > 0) return direct;
+
+  const layerWidths = order.pdfData.sheetSpecs.layersTable
+    .map((layer) => parseNumericMetric(layer.paperWidthCm))
+    .filter((w): w is number => w !== null && w > 0);
+
+  if (layerWidths.length > 0) {
+    return Math.max(...layerWidths);
+  }
+  return null;
+}
+
+export function getOrderTotalAreaM2(order: {
+  pdfData: {
+    sheetSpecs: {
+      sheetLengthCm: string;
+      sheetWidthCm: string;
+      sheetCount: string;
+    };
+    packagingAndFooter: {
+      totalAreaM2: string;
+    };
+  };
+}): number | null {
+  const direct = parseNumericMetric(order.pdfData.packagingAndFooter.totalAreaM2);
+  if (direct !== null && direct > 0) return direct;
+
+  const lengthCm = parseNumericMetric(order.pdfData.sheetSpecs.sheetLengthCm);
+  const widthCm = parseNumericMetric(order.pdfData.sheetSpecs.sheetWidthCm);
+  const sheetCount = parseNumericMetric(order.pdfData.sheetSpecs.sheetCount);
+  if (
+    lengthCm !== null &&
+    widthCm !== null &&
+    sheetCount !== null &&
+    lengthCm > 0 &&
+    widthCm > 0 &&
+    sheetCount > 0
+  ) {
+    return Math.round((lengthCm / 100) * (widthCm / 100) * sheetCount * 100) / 100;
+  }
+  return null;
+}
+
+export function getOrderCommercialDateKey(order: {
+  extractedAt: string;
+  pdfData: { headerSpecs: { orderDate: string } };
+}): number | null {
+  return (
+    parseFlexibleJalaliSortKey(order.pdfData.headerSpecs.orderDate) ??
+    parseFlexibleJalaliSortKey(order.extractedAt)
+  );
+}
+
+export function getOrderCustomerRequiredDateKey(order: {
+  customerRequiredDate: string;
+  pdfData: { headerSpecs: { formRequiredDate: string } };
+}): number | null {
+  return (
+    parseFlexibleJalaliSortKey(order.customerRequiredDate) ??
+    parseFlexibleJalaliSortKey(order.pdfData.headerSpecs.formRequiredDate)
+  );
+}
+
+export function getDefaultSortDirectionForPriority(
+  priority: 'width' | 'order_date' | 'customer_required_date' | 'total_area'
+): 'asc' | 'desc' {
+  switch (priority) {
+    case 'width':
+    case 'total_area':
+      return 'desc'; // بیشترین عرض / بیشترین متراژ کل در اولویت
+    case 'order_date':
+    case 'customer_required_date':
+      return 'asc'; // قدیمی‌ترین ثبت بازرگانی / نزدیک‌ترین تاریخ نیاز مشتری در اولویت
+  }
+}
+
+export function sortOrdersByPlanningPriority<
+  T extends {
+    id: string;
+    extractedAt: string;
+    customerRequiredDate: string;
+    pdfData: {
+      headerSpecs: {
+        orderDate: string;
+        formRequiredDate: string;
+      };
+      sheetSpecs: {
+        sheetLengthCm: string;
+        sheetWidthCm: string;
+        sheetCount: string;
+        layersTable: Array<{ paperWidthCm: string }>;
+      };
+      packagingAndFooter: {
+        totalAreaM2: string;
+      };
+    };
+  },
+>(
+  orders: readonly T[],
+  priority: 'width' | 'order_date' | 'customer_required_date' | 'total_area',
+  direction: 'asc' | 'desc' = getDefaultSortDirectionForPriority(priority)
+): T[] {
+  const getMetric = (order: T): number | null => {
+    switch (priority) {
+      case 'width':
+        return getOrderWidthCm(order);
+      case 'order_date':
+        return getOrderCommercialDateKey(order);
+      case 'customer_required_date':
+        return getOrderCustomerRequiredDateKey(order);
+      case 'total_area':
+        return getOrderTotalAreaM2(order);
+    }
+  };
+
+  return [...orders].sort((a, b) => {
+    const valA = getMetric(a);
+    const valB = getMetric(b);
+
+    // Always place missing/unparseable values at the end
+    if (valA === null && valB === null) return 0;
+    if (valA === null) return 1;
+    if (valB === null) return -1;
+
+    if (valA !== valB) {
+      return direction === 'asc' ? valA - valB : valB - valA;
+    }
+
+    // Secondary tie-breaker: earlier customer required date first
+    const reqA = getOrderCustomerRequiredDateKey(a);
+    const reqB = getOrderCustomerRequiredDateKey(b);
+    if (reqA !== null && reqB !== null && reqA !== reqB) {
+      return reqA - reqB;
+    }
+
+    // Tertiary tie-breaker: larger total area first
+    const areaA = getOrderTotalAreaM2(a) ?? 0;
+    const areaB = getOrderTotalAreaM2(b) ?? 0;
+    return areaB - areaA;
+  });
 }

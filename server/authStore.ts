@@ -5,6 +5,7 @@ import path from 'node:path';
 export const ALL_PERMISSION_KEYS = [
   'member_management',
   'production_planning',
+  'planning_dashboard',
   'planning_management',
   'sheet_management',
   'carton_management',

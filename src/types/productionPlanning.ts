@@ -119,10 +119,19 @@ export interface ProductionPlanRecord {
 export type ActiveMenuPage =
   | 'member_management'
   | 'production_planning'
+  | 'planning_dashboard'
   | 'planning_management'
   | 'sheet_management'
   | 'carton_management'
   | 'shipping_management';
+
+export type PlanningPriorityKey =
+  | 'width'
+  | 'order_date'
+  | 'customer_required_date'
+  | 'total_area';
+
+export type SortDirection = 'asc' | 'desc';
 
 export type PermissionKey = ActiveMenuPage;
 

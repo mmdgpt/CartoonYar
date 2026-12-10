@@ -8,6 +8,7 @@ import {
   Cog,
   Factory,
   Layers,
+  LayoutDashboard,
   PackageCheck,
   ShieldCheck,
   SlidersHorizontal,
@@ -33,14 +34,18 @@ interface SidebarProps {
   shippingCount: number;
 }
 
-interface SidebarCategory {
-  id: string;
-  label: string;
-  CategoryIcon: React.ComponentType<{ className?: string }>;
+interface SidebarSubItem {
   page: ActiveMenuPage;
   itemLabel: string;
   ItemIcon: React.ComponentType<{ className?: string }>;
   count: number;
+}
+
+interface SidebarCategory {
+  id: string;
+  label: string;
+  CategoryIcon: React.ComponentType<{ className?: string }>;
+  items: SidebarSubItem[];
 }
 
 export function Sidebar({
@@ -71,59 +76,94 @@ export function Sidebar({
       id: 'admin',
       label: 'مدیر سامانه',
       CategoryIcon: ShieldCheck,
-      page: 'member_management',
-      itemLabel: 'مدیریت اعضا',
-      ItemIcon: Users,
-      count: membersCount,
+      items: [
+        {
+          page: 'member_management',
+          itemLabel: 'مدیریت اعضا',
+          ItemIcon: Users,
+          count: membersCount,
+        },
+      ],
     },
     {
       id: 'commercial',
       label: 'بازرگانی',
       CategoryIcon: Briefcase,
-      page: 'production_planning',
-      itemLabel: 'برنامه ریزی تولید',
-      ItemIcon: CalendarClock,
-      count: plannedCount,
+      items: [
+        {
+          page: 'production_planning',
+          itemLabel: 'برنامه ریزی تولید',
+          ItemIcon: CalendarClock,
+          count: plannedCount,
+        },
+      ],
     },
     {
       id: 'planning',
       label: 'برنامه ریزی',
       CategoryIcon: ClipboardList,
-      page: 'planning_management',
-      itemLabel: 'مدیریت برنامه ریزی',
-      ItemIcon: SlidersHorizontal,
-      count: managementCount,
+      items: [
+        {
+          page: 'planning_dashboard',
+          itemLabel: 'داشبورد اختصاصی',
+          ItemIcon: LayoutDashboard,
+          count: plannedCount,
+        },
+        {
+          page: 'planning_management',
+          itemLabel: 'مدیریت برنامه ریزی',
+          ItemIcon: SlidersHorizontal,
+          count: managementCount,
+        },
+      ],
     },
     {
       id: 'sheet',
       label: 'ورق سازی',
       CategoryIcon: Layers,
-      page: 'sheet_management',
-      itemLabel: 'مدیریت ورق سازی',
-      ItemIcon: ClipboardCheck,
-      count: sheetCount,
+      items: [
+        {
+          page: 'sheet_management',
+          itemLabel: 'مدیریت ورق سازی',
+          ItemIcon: ClipboardCheck,
+          count: sheetCount,
+        },
+      ],
     },
     {
       id: 'carton',
       label: 'کارتن سازی',
       CategoryIcon: Factory,
-      page: 'carton_management',
-      itemLabel: 'مدیریت کارتن سازی',
-      ItemIcon: Cog,
-      count: cartonCount,
+      items: [
+        {
+          page: 'carton_management',
+          itemLabel: 'مدیریت کارتن سازی',
+          ItemIcon: Cog,
+          count: cartonCount,
+        },
+      ],
     },
     {
       id: 'shipping',
       label: 'ارسال',
       CategoryIcon: Truck,
-      page: 'shipping_management',
-      itemLabel: 'مدیریت ارسال',
-      ItemIcon: PackageCheck,
-      count: shippingCount,
+      items: [
+        {
+          page: 'shipping_management',
+          itemLabel: 'مدیریت ارسال',
+          ItemIcon: PackageCheck,
+          count: shippingCount,
+        },
+      ],
     },
   ];
 
-  const categories = allCategories.filter((cat) => hasPagePermission(currentUser, cat.page));
+  const categories = allCategories
+    .map((cat) => ({
+      ...cat,
+      items: cat.items.filter((item) => hasPagePermission(currentUser, item.page)),
+    }))
+    .filter((cat) => cat.items.length > 0);
 
   const toggleGroup = (id: string) => {
     setOpenGroups((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -172,9 +212,7 @@ export function Sidebar({
       <nav aria-label="منوی اصلی" className="flex-1 overflow-y-auto px-3 py-4 space-y-3">
         {categories.map((cat) => {
           const isOpen = openGroups[cat.id] ?? true;
-          const isActive = activePage === cat.page;
           const CatIcon = cat.CategoryIcon;
-          const SubIcon = cat.ItemIcon;
 
           return (
             <div key={cat.id}>
@@ -207,37 +245,43 @@ export function Sidebar({
 
               {(isOpen || collapsed) && (
                 <ul className={`space-y-1 ${collapsed ? '' : 'pr-2'}`}>
-                  <li>
-                    <button
-                      type="button"
-                      onClick={() => handleSelect(cat.page)}
-                      aria-current={isActive ? 'page' : undefined}
-                      title={collapsed ? cat.itemLabel : undefined}
-                      className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-[13px] font-semibold whitespace-nowrap transition-colors ${
-                        isActive
-                          ? 'bg-[#EEF5FF] text-[#589BFF] dark:bg-[#589BFF]/15 dark:text-[#7BB1FF]'
-                          : 'text-slate-600 hover:bg-[#FAFAFA] hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70'
-                      } ${collapsed ? 'justify-center px-2' : ''}`}
-                    >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <SubIcon className="h-[16px] w-[16px] shrink-0" />
-                        {!collapsed && <span className="truncate">{cat.itemLabel}</span>}
-                      </span>
-                      {!collapsed && (
-                        <span
-                          className={`inline-flex min-w-[22px] items-center justify-center rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
+                  {cat.items.map((item) => {
+                    const isActive = activePage === item.page;
+                    const SubIcon = item.ItemIcon;
+                    return (
+                      <li key={item.page}>
+                        <button
+                          type="button"
+                          onClick={() => handleSelect(item.page)}
+                          aria-current={isActive ? 'page' : undefined}
+                          title={collapsed ? item.itemLabel : undefined}
+                          className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-[13px] font-semibold whitespace-nowrap transition-colors ${
                             isActive
-                              ? 'bg-[#589BFF] text-white'
-                              : cat.count > 0
-                                ? 'bg-[#EEF5FF] text-[#1D4ED8] dark:bg-[#589BFF]/20 dark:text-[#93C5FD]'
-                                : 'text-[#8D9EB5]'
-                          }`}
+                              ? 'bg-[#EEF5FF] text-[#589BFF] dark:bg-[#589BFF]/15 dark:text-[#7BB1FF]'
+                              : 'text-slate-600 hover:bg-[#FAFAFA] hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70'
+                          } ${collapsed ? 'justify-center px-2' : ''}`}
                         >
-                          {formatNumberFa(cat.count)}
-                        </span>
-                      )}
-                    </button>
-                  </li>
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <SubIcon className="h-[16px] w-[16px] shrink-0" />
+                            {!collapsed && <span className="truncate">{item.itemLabel}</span>}
+                          </span>
+                          {!collapsed && (
+                            <span
+                              className={`inline-flex min-w-[22px] items-center justify-center rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
+                                isActive
+                                  ? 'bg-[#589BFF] text-white'
+                                  : item.count > 0
+                                    ? 'bg-[#EEF5FF] text-[#1D4ED8] dark:bg-[#589BFF]/20 dark:text-[#93C5FD]'
+                                    : 'text-[#8D9EB5]'
+                              }`}
+                            >
+                              {formatNumberFa(item.count)}
+                            </span>
+                          )}
+                        </button>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>
