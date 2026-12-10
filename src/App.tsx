@@ -1,8 +1,10 @@
 import React from 'react';
-import { CheckCircle2 } from 'lucide-react';
+import { CheckCircle2, ShieldAlert } from 'lucide-react';
 import type {
   ActiveMenuPage,
+  AuthUser,
   CartonUnitExecution,
+  PermissionKey,
   PlanningManagementRecord,
   ProductionPlanDraft,
   ProductionPlanRecord,
@@ -14,8 +16,10 @@ import type {
 import {
   PRODUCTION_STAGES,
   createEmptyDraft,
+  getDefaultPermittedPage,
   getProductionStatusTone,
   getRecordsForUnitStage,
+  hasPagePermission,
   toPersianDigits,
   validatePlanningSubmission,
 } from './utils/planningLogic';
@@ -31,6 +35,8 @@ import { PlanningManagementView } from './components/PlanningManagementView';
 import { SheetMakingManagementView } from './components/SheetMakingManagementView';
 import { CartonMakingManagementView } from './components/CartonMakingManagementView';
 import { ShippingManagementView } from './components/ShippingManagementView';
+import { LoginView } from './components/LoginView';
+import { MemberManagementView } from './components/MemberManagementView';
 
 const STORAGE_KEY = 'kartonyar_production_order_planning_v1';
 const MANAGEMENT_STORAGE_KEY = 'kartonyar_planning_management_v1';
@@ -96,7 +102,15 @@ export default function App() {
   const initialManagement = React.useMemo(() => loadManagementRecords(), []);
   const initialUnitExecutions = React.useMemo(() => loadUnitExecutions(), []);
 
-  const [activePage, setActivePage] = React.useState<ActiveMenuPage>('production_planning');
+  // Auth session held strictly in JS/React memory (never persisted to localStorage)
+  const [authStatusLoading, setAuthStatusLoading] = React.useState(true);
+  const [needsAdminSetup, setNeedsAdminSetup] = React.useState(false);
+  const [authToken, setAuthToken] = React.useState<string | null>(null);
+  const [currentUser, setCurrentUser] = React.useState<AuthUser | null>(null);
+  const [members, setMembers] = React.useState<AuthUser[]>([]);
+  const [membersLoading, setMembersLoading] = React.useState(false);
+
+  const [activePage, setActivePage] = React.useState<ActiveMenuPage>('member_management');
   const [records, setRecords] = React.useState<ProductionPlanRecord[]>(initial.records);
   const [managementRecords, setManagementRecords] =
     React.useState<PlanningManagementRecord[]>(initialManagement);
@@ -121,6 +135,170 @@ export default function App() {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 3200);
   }, []);
+
+  const refreshAuthStatus = React.useCallback(async () => {
+    try {
+      const res = await fetch('/api/auth/status');
+      if (res.ok) {
+        const data = (await res.json()) as { needsAdminSetup?: boolean };
+        setNeedsAdminSetup(Boolean(data.needsAdminSetup));
+      }
+    } catch {
+      // Keep default state
+    } finally {
+      setAuthStatusLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void refreshAuthStatus();
+  }, [refreshAuthStatus]);
+
+  const fetchMembers = React.useCallback(async (token: string) => {
+    setMembersLoading(true);
+    try {
+      const res = await fetch('/api/members', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { members?: AuthUser[] };
+        setMembers(Array.isArray(data.members) ? data.members : []);
+      }
+    } catch {
+      // Ignore fetch errors
+    } finally {
+      setMembersLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (authToken && currentUser && hasPagePermission(currentUser, 'member_management')) {
+      void fetchMembers(authToken);
+    } else {
+      setMembers([]);
+    }
+  }, [authToken, currentUser, fetchMembers]);
+
+  React.useEffect(() => {
+    if (!currentUser) return;
+    if (!hasPagePermission(currentUser, activePage)) {
+      const fallback = getDefaultPermittedPage(currentUser);
+      if (fallback) setActivePage(fallback);
+    }
+  }, [currentUser, activePage]);
+
+  const handleAuthenticated = (token: string, user: AuthUser) => {
+    setAuthToken(token);
+    setCurrentUser(user);
+    setNeedsAdminSetup(false);
+    const defaultPage = getDefaultPermittedPage(user);
+    if (defaultPage) {
+      setActivePage(defaultPage);
+    }
+    showToast(`خوش آمدید، ${user.fullName}`);
+  };
+
+  const handleLogout = async () => {
+    const tokenToRevoke = authToken;
+    setAuthToken(null);
+    setCurrentUser(null);
+    setMembers([]);
+    setMobileMenuOpen(false);
+    if (tokenToRevoke) {
+      try {
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${tokenToRevoke}` },
+        });
+      } catch {
+        // Ignore network errors on logout
+      }
+    }
+    void refreshAuthStatus();
+  };
+
+  const handleCreateMember = async (payload: {
+    fullName: string;
+    username: string;
+    password: string;
+    permissions: PermissionKey[];
+    isActive: boolean;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    if (!authToken) return { ok: false, error: 'نشست کاربری معتبر نیست.' };
+    try {
+      const res = await fetch('/api/members', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as { member?: AuthUser; error?: string };
+      if (!res.ok || !data.member) {
+        return { ok: false, error: data.error || 'خطا در ایجاد عضو جدید.' };
+      }
+      setMembers((prev) => [data.member!, ...prev]);
+      showToast(`عضو «${data.member.fullName}» با موفقیت ایجاد شد.`);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'خطا در برقراری ارتباط با سرور.' };
+    }
+  };
+
+  const handleUpdateMember = async (
+    memberId: string,
+    payload: {
+      fullName: string;
+      username: string;
+      password?: string;
+      permissions: PermissionKey[];
+      isActive: boolean;
+    }
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!authToken) return { ok: false, error: 'نشست کاربری معتبر نیست.' };
+    try {
+      const res = await fetch(`/api/members/${encodeURIComponent(memberId)}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as { member?: AuthUser; error?: string };
+      if (!res.ok || !data.member) {
+        return { ok: false, error: data.error || 'خطا در به‌روزرسانی عضو.' };
+      }
+      setMembers((prev) => prev.map((m) => (m.id === memberId ? data.member! : m)));
+      if (currentUser?.id === memberId) {
+        setCurrentUser(data.member);
+      }
+      showToast(`اطلاعات و دسترسی‌های «${data.member.fullName}» به‌روزرسانی شد.`);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'خطا در برقراری ارتباط با سرور.' };
+    }
+  };
+
+  const handleDeleteMember = async (memberId: string): Promise<{ ok: boolean; error?: string }> => {
+    if (!authToken) return { ok: false, error: 'نشست کاربری معتبر نیست.' };
+    try {
+      const res = await fetch(`/api/members/${encodeURIComponent(memberId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'خطا در حذف عضو.' };
+      }
+      setMembers((prev) => prev.filter((m) => m.id !== memberId));
+      showToast('عضو مورد نظر از سامانه حذف شد.');
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'خطا در برقراری ارتباط با سرور.' };
+    }
+  };
 
   React.useEffect(() => {
     try {
@@ -462,6 +640,35 @@ export default function App() {
     [managementRecords]
   );
 
+  if (authStatusLoading) {
+    return (
+      <div className="flex min-h-screen w-full items-center justify-center bg-[#FAFAFA] text-sm font-bold text-[#64748B] dark:bg-[#0F172A] dark:text-slate-300">
+        در حال بارگذاری سامانه...
+      </div>
+    );
+  }
+
+  if (!authToken || !currentUser) {
+    return (
+      <LoginView
+        needsAdminSetup={needsAdminSetup}
+        darkMode={darkMode}
+        onToggleDarkMode={() => setDarkMode((prev) => !prev)}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
+
+  const handleSelectPageSafe = (page: ActiveMenuPage) => {
+    if (hasPagePermission(currentUser, page)) {
+      setActivePage(page);
+    } else {
+      showToast('شما مجوز دسترسی به این بخش را ندارید.');
+    }
+  };
+
+  const canAccessActivePage = hasPagePermission(currentUser, activePage);
+
   return (
     <div className="flex min-h-screen w-full bg-[#FAFAFA] text-[#1E293B] dark:bg-[#0F172A] dark:text-slate-100">
       <Sidebar
@@ -469,7 +676,9 @@ export default function App() {
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         activePage={activePage}
-        onSelectPage={setActivePage}
+        onSelectPage={handleSelectPageSafe}
+        currentUser={currentUser}
+        membersCount={members.length}
         plannedCount={records.length}
         managementCount={managementRecords.length}
         sheetCount={sheetCount}
@@ -483,17 +692,38 @@ export default function App() {
           darkMode={darkMode}
           onToggleDarkMode={() => setDarkMode((prev) => !prev)}
           activePage={activePage}
+          currentUser={currentUser}
+          onLogout={handleLogout}
         />
 
         <main className="flex-1 p-4 sm:p-6">
-          {activePage === 'planning_management' ? (
+          {!canAccessActivePage ? (
+            <div className="mx-auto max-w-lg rounded-2xl border border-rose-200 bg-white p-8 text-center shadow-xs dark:border-rose-500/30 dark:bg-[#162033]">
+              <ShieldAlert className="mx-auto h-10 w-10 text-rose-500" />
+              <h2 className="mt-3 text-base font-extrabold text-slate-900 dark:text-white">
+                عدم دسترسی به این بخش
+              </h2>
+              <p className="mt-1.5 text-xs text-[#64748B] dark:text-slate-400">
+                حساب کاربری شما مجوز مشاهده این بخش را ندارد. برای تغییر سطح دسترسی با مدیر سامانه هماهنگ کنید.
+              </p>
+            </div>
+          ) : activePage === 'member_management' ? (
+            <MemberManagementView
+              currentUser={currentUser}
+              members={members}
+              isLoading={membersLoading}
+              onCreateMember={handleCreateMember}
+              onUpdateMember={handleUpdateMember}
+              onDeleteMember={handleDeleteMember}
+            />
+          ) : activePage === 'planning_management' ? (
             <PlanningManagementView
               orders={records}
               managementRecords={managementRecords}
               onSaveManagementRecord={handleSaveManagementRecord}
               onQuickUpdateManagementStage={handleQuickUpdateManagementStage}
               onDeleteManagementRecord={handleDeleteManagementRecord}
-              onNavigateToProductionPlanning={() => setActivePage('production_planning')}
+              onNavigateToProductionPlanning={() => handleSelectPageSafe('production_planning')}
             />
           ) : activePage === 'sheet_management' ? (
             <SheetMakingManagementView
@@ -501,7 +731,7 @@ export default function App() {
               managementRecords={managementRecords}
               unitExecutions={unitExecutions}
               onSaveSheetExecution={handleSaveSheetExecution}
-              onNavigateToPlanningManagement={() => setActivePage('planning_management')}
+              onNavigateToPlanningManagement={() => handleSelectPageSafe('planning_management')}
             />
           ) : activePage === 'carton_management' ? (
             <CartonMakingManagementView
@@ -509,7 +739,7 @@ export default function App() {
               managementRecords={managementRecords}
               unitExecutions={unitExecutions}
               onSaveCartonExecution={handleSaveCartonExecution}
-              onNavigateToPlanningManagement={() => setActivePage('planning_management')}
+              onNavigateToPlanningManagement={() => handleSelectPageSafe('planning_management')}
             />
           ) : activePage === 'shipping_management' ? (
             <ShippingManagementView
@@ -517,7 +747,7 @@ export default function App() {
               managementRecords={managementRecords}
               unitExecutions={unitExecutions}
               onSaveShippingExecution={handleSaveShippingExecution}
-              onNavigateToPlanningManagement={() => setActivePage('planning_management')}
+              onNavigateToPlanningManagement={() => handleSelectPageSafe('planning_management')}
             />
           ) : (
             <div className="mx-auto max-w-[1400px] space-y-5">
@@ -570,7 +800,7 @@ export default function App() {
         </main>
 
         <footer className="border-t border-[#EEEEEE] bg-white px-6 py-3.5 text-center text-xs text-[#8D9EB5] dark:border-slate-800 dark:bg-[#162033]">
-          کارتن‌یار — سامانه بازرگانی و برنامه‌ریزی تولید کارتن‌سازی
+          کارتن محمد — سامانه جامع بازرگانی، برنامه‌ریزی، تولید و ارسال
         </footer>
       </div>
 

@@ -1,5 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import * as XLSX from 'xlsx';
 import {
   ALL_PRODUCTION_MACHINES,
@@ -8,19 +11,28 @@ import {
   CAN_PRODUCE_GREEN_OPTIONS,
   CAN_PRODUCE_OPTIONS,
   MACHINE_GROUPS,
+  PERMISSION_OPTIONS,
   PRODUCTION_STAGES,
   createEmptyDraft,
   filterOrdersForManagement,
   formatJalaliDateFa,
+  getDefaultPermittedPage,
   getMachinesForUnit,
   getProductionStatusTone,
   getRecordsForUnitStage,
   getSubOptionsForFeasibility,
+  hasPagePermission,
   isValidJalaliDateString,
   requiresCoordination,
   validatePlanningManagementSubmission,
   validatePlanningSubmission,
 } from './planningLogic.ts';
+import {
+  AuthStore,
+  revokeSessionToken,
+  signSessionToken,
+  verifySessionToken,
+} from '../../server/authStore.ts';
 import {
   SAMPLE_PRODUCTION_ORDER_DATA,
   normalizeExtractedProductionOrder,
@@ -390,5 +402,72 @@ describe('Production Order Planning Logic & Exact Excel Coordinate Extraction', 
       'چسب 1',
       'بسته بندی',
     ]);
+  });
+
+  it('handles first-run admin setup, member RBAC permissions, token revocation, and permission helpers securely', () => {
+    assert.equal(PERMISSION_OPTIONS.length, 6);
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kartonyar-auth-test-'));
+    try {
+      const store = new AuthStore(tmpDir);
+      assert.equal(store.needsAdminSetup(), true);
+
+      // Claim initial admin
+      const claimed = store.claimInitialAdmin({
+        username: 'sysadmin',
+        password: 'StrongPassword123',
+        fullName: 'مدیر کل',
+      });
+      assert.equal(claimed.ok, true);
+      if (!claimed.ok) return;
+      assert.equal(store.needsAdminSetup(), false);
+
+      // Second claim must be locked (409)
+      const secondClaim = store.claimInitialAdmin({
+        username: 'attacker',
+        password: 'Password123',
+      });
+      assert.equal(secondClaim.ok, false);
+      if (!secondClaim.ok) assert.equal(secondClaim.status, 409);
+
+      // Create restricted member with checkbox permissions
+      const created = store.createMember({
+        fullName: 'اپراتور ورق',
+        username: 'sheet.user',
+        password: 'SheetPass99',
+        permissions: ['sheet_management', 'invalid_key'],
+        isActive: true,
+      });
+      assert.equal(created.ok, true);
+      if (!created.ok) return;
+      assert.deepEqual(created.member.permissions, ['sheet_management']);
+      assert.equal('passwordHash' in created.member, false);
+
+      // Verify client permission helpers
+      assert.equal(hasPagePermission(created.member, 'sheet_management'), true);
+      assert.equal(hasPagePermission(created.member, 'member_management'), false);
+      assert.equal(getDefaultPermittedPage(created.member), 'sheet_management');
+      assert.equal(getDefaultPermittedPage(claimed.user), 'member_management');
+
+      // Authenticate member & verify signed Bearer token + revocation
+      const authRes = store.authenticate('sheet.user', 'SheetPass99');
+      assert.equal(authRes.ok, true);
+      if (!authRes.ok) return;
+      const token = signSessionToken(authRes.user);
+      const verified = verifySessionToken(token);
+      assert.equal(verified?.sub, authRes.user.id);
+      revokeSessionToken(token);
+      assert.equal(verifySessionToken(token), null);
+
+      // Non-admin cannot modify primary admin account
+      const escalationAttempt = store.updateMember(
+        claimed.user.id,
+        { password: 'HackedPassword' },
+        'member'
+      );
+      assert.equal(escalationAttempt.ok, false);
+      if (!escalationAttempt.ok) assert.equal(escalationAttempt.status, 403);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

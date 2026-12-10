@@ -1,41 +1,43 @@
-import { Menu, Moon, Sun } from 'lucide-react';
-import type { ActiveMenuPage } from '../types/productionPlanning';
+import { LogOut, Menu, Moon, Sun } from 'lucide-react';
+import type { ActiveMenuPage, AuthUser } from '../types/productionPlanning';
+import { BRAND_LOGO_URL } from '../utils/planningLogic';
 
 interface TopBarProps {
   onToggleSidebar: () => void;
   darkMode: boolean;
   onToggleDarkMode: () => void;
   activePage: ActiveMenuPage;
+  currentUser: AuthUser;
+  onLogout: () => void;
 }
 
 const PAGE_META: Record<
   ActiveMenuPage,
-  { categoryLabel: string; pageLabel: string; initials: string }
+  { categoryLabel: string; pageLabel: string }
 > = {
+  member_management: {
+    categoryLabel: 'مدیر سامانه',
+    pageLabel: 'مدیریت اعضا',
+  },
   production_planning: {
     categoryLabel: 'بازرگانی',
     pageLabel: 'برنامه ریزی تولید',
-    initials: 'بت',
   },
   planning_management: {
     categoryLabel: 'برنامه ریزی',
     pageLabel: 'مدیریت برنامه ریزی',
-    initials: 'مب',
   },
   sheet_management: {
     categoryLabel: 'ورق سازی',
     pageLabel: 'مدیریت ورق سازی',
-    initials: 'وس',
   },
   carton_management: {
     categoryLabel: 'کارتن سازی',
     pageLabel: 'مدیریت کارتن سازی',
-    initials: 'کس',
   },
   shipping_management: {
     categoryLabel: 'ارسال',
     pageLabel: 'مدیریت ارسال',
-    initials: 'ار',
   },
 };
 
@@ -44,11 +46,13 @@ export function TopBar({
   darkMode,
   onToggleDarkMode,
   activePage,
+  currentUser,
+  onLogout,
 }: TopBarProps) {
-  const { categoryLabel, pageLabel, initials } = PAGE_META[activePage];
+  const { categoryLabel, pageLabel } = PAGE_META[activePage];
 
   return (
-    <header className="sticky top-0 z-30 flex h-[68px] w-full items-center justify-between gap-4 border-b border-[#F3F3F3] bg-white px-4 sm:px-6 dark:border-slate-800 dark:bg-[#162033]">
+    <header className="sticky top-0 z-30 flex h-[74px] w-full items-center justify-between gap-4 border-b border-[#F3F3F3] bg-white px-4 sm:px-6 dark:border-slate-800 dark:bg-[#162033]">
       <div className="flex items-center gap-3 sm:gap-4 min-w-0">
         <button
           type="button"
@@ -82,19 +86,34 @@ export function TopBar({
           </button>
         </div>
 
-        <div className="flex items-center gap-2.5 pr-2 sm:pr-3">
+        <div className="flex items-center gap-2.5 px-2.5 sm:px-3">
           <div className="hidden sm:block text-left">
-            <p className="text-[13px] font-semibold text-slate-800 dark:text-slate-100 leading-tight whitespace-nowrap">
-              {categoryLabel}
+            <p className="text-[13px] font-bold text-slate-800 dark:text-slate-100 leading-tight whitespace-nowrap">
+              {currentUser.fullName}
             </p>
-            <p className="text-[11px] text-[#8D9EB5] whitespace-nowrap">{pageLabel}</p>
+            <p className="text-[11px] text-[#8D9EB5] whitespace-nowrap">
+              {currentUser.role === 'admin' ? 'مدیر سامانه' : currentUser.username}
+            </p>
           </div>
-          <div
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#EEF5FF] text-[13px] font-bold text-[#589BFF] dark:bg-[#589BFF]/20 dark:text-[#7BB1FF]"
-            aria-hidden="true"
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border border-[#DCEBFF] bg-white p-0.5 dark:border-slate-700">
+            <img
+              src={BRAND_LOGO_URL}
+              alt="کارتن محمد"
+              className="h-full w-full object-contain"
+            />
+          </div>
+        </div>
+
+        <div className="pr-2 sm:pr-3">
+          <button
+            type="button"
+            onClick={onLogout}
+            aria-label="خروج از سامانه"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 text-xs font-bold text-rose-700 hover:bg-rose-600 hover:text-white transition-colors dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300 dark:hover:bg-rose-600 dark:hover:text-white"
           >
-            {initials}
-          </div>
+            <LogOut className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">خروج</span>
+          </button>
         </div>
       </div>
     </header>

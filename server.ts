@@ -10,6 +10,13 @@ import {
   normalizePersianText,
   parseProductionOrderTextFromPdf,
 } from './src/utils/pdfExtractor.ts';
+import {
+  AuthStore,
+  type PublicMemberRecord,
+  revokeSessionToken,
+  signSessionToken,
+  verifySessionToken,
+} from './server/authStore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -287,7 +294,207 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '25mb' }));
 
+  const authStore = new AuthStore(__dirname);
+
+  const extractBearerToken = (req: express.Request): string => {
+    const header = req.headers.authorization;
+    if (!header || !header.startsWith('Bearer ')) return '';
+    return header.slice(7).trim();
+  };
+
+  const authenticateRequest = (req: express.Request): PublicMemberRecord | null => {
+    const token = extractBearerToken(req);
+    const payload = verifySessionToken(token);
+    if (!payload) return null;
+    return authStore.resolveUserById(payload.sub);
+  };
+
+  const canManageMembers = (user: PublicMemberRecord): boolean => {
+    return user.role === 'admin' || user.permissions.includes('member_management');
+  };
+
+  app.get('/api/auth/status', (_req, res) => {
+    res.json({
+      needsAdminSetup: authStore.needsAdminSetup(),
+      envAdminConfigured: authStore.isEnvAdminConfigured(),
+    });
+  });
+
+  app.post('/api/auth/setup-admin', (req, res) => {
+    const body = req.body as { username?: string; password?: string; fullName?: string };
+    const result = authStore.claimInitialAdmin({
+      username: typeof body?.username === 'string' ? body.username : '',
+      password: typeof body?.password === 'string' ? body.password : '',
+      fullName: typeof body?.fullName === 'string' ? body.fullName : '',
+    });
+
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+
+    const token = signSessionToken(result.user);
+    res.status(201).json({ token, user: result.user });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    if (authStore.needsAdminSetup()) {
+      res.status(409).json({
+        error: 'ابتدا باید حساب مدیر سامانه را راه‌اندازی کنید.',
+        needsAdminSetup: true,
+      });
+      return;
+    }
+
+    const body = req.body as { username?: string; password?: string };
+    const result = authStore.authenticate(
+      typeof body?.username === 'string' ? body.username : '',
+      typeof body?.password === 'string' ? body.password : ''
+    );
+
+    if (!result.ok) {
+      res.status(401).json({ error: result.error });
+      return;
+    }
+
+    const token = signSessionToken(result.user);
+    res.json({ token, user: result.user });
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const user = authenticateRequest(req);
+    if (!user) {
+      res.status(401).json({ error: 'نشست کاربری معتبر نیست. لطفاً دوباره وارد شوید.' });
+      return;
+    }
+    res.json({ user });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const token = extractBearerToken(req);
+    if (token) {
+      revokeSessionToken(token);
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/members', (req, res) => {
+    const user = authenticateRequest(req);
+    if (!user) {
+      res.status(401).json({ error: 'لطفاً ابتدا وارد سامانه شوید.' });
+      return;
+    }
+    if (!canManageMembers(user)) {
+      res.status(403).json({ error: 'شما مجوز دسترسی به مدیریت اعضا را ندارید.' });
+      return;
+    }
+    res.json({ members: authStore.listMembers() });
+  });
+
+  app.post('/api/members', (req, res) => {
+    const user = authenticateRequest(req);
+    if (!user) {
+      res.status(401).json({ error: 'لطفاً ابتدا وارد سامانه شوید.' });
+      return;
+    }
+    if (!canManageMembers(user)) {
+      res.status(403).json({ error: 'شما مجوز ایجاد عضو جدید را ندارید.' });
+      return;
+    }
+
+    const body = req.body as {
+      username?: string;
+      password?: string;
+      fullName?: string;
+      permissions?: unknown;
+      isActive?: boolean;
+    };
+
+    const result = authStore.createMember({
+      username: typeof body?.username === 'string' ? body.username : '',
+      password: typeof body?.password === 'string' ? body.password : '',
+      fullName: typeof body?.fullName === 'string' ? body.fullName : '',
+      permissions: body?.permissions,
+      isActive: typeof body?.isActive === 'boolean' ? body.isActive : true,
+    });
+
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+
+    res.status(201).json({ member: result.member });
+  });
+
+  app.put('/api/members/:id', (req, res) => {
+    const user = authenticateRequest(req);
+    if (!user) {
+      res.status(401).json({ error: 'لطفاً ابتدا وارد سامانه شوید.' });
+      return;
+    }
+    if (!canManageMembers(user)) {
+      res.status(403).json({ error: 'شما مجوز ویرایش اعضا را ندارید.' });
+      return;
+    }
+
+    const body = req.body as {
+      username?: string;
+      password?: string;
+      fullName?: string;
+      permissions?: unknown;
+      isActive?: boolean;
+    };
+
+    const result = authStore.updateMember(
+      req.params.id,
+      {
+        username: typeof body?.username === 'string' ? body.username : undefined,
+        password: typeof body?.password === 'string' ? body.password : undefined,
+        fullName: typeof body?.fullName === 'string' ? body.fullName : undefined,
+        permissions: body?.permissions,
+        isActive: typeof body?.isActive === 'boolean' ? body.isActive : undefined,
+      },
+      user.role
+    );
+
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+
+    res.json({ member: result.member });
+  });
+
+  app.delete('/api/members/:id', (req, res) => {
+    const user = authenticateRequest(req);
+    if (!user) {
+      res.status(401).json({ error: 'لطفاً ابتدا وارد سامانه شوید.' });
+      return;
+    }
+    if (!canManageMembers(user)) {
+      res.status(403).json({ error: 'شما مجوز حذف اعضا را ندارید.' });
+      return;
+    }
+
+    const result = authStore.deleteMember(req.params.id, user.id);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+
+    res.json({ ok: true });
+  });
+
   app.post('/api/extract-production-order-pdf', async (req, res) => {
+    const user = authenticateRequest(req);
+    if (!user) {
+      res.status(401).json({ error: 'لطفاً ابتدا وارد سامانه شوید.' });
+      return;
+    }
+    if (!user.permissions.includes('production_planning') && user.role !== 'admin') {
+      res.status(403).json({ error: 'شما مجوز دسترسی به بخش برنامه ریزی تولید را ندارید.' });
+      return;
+    }
     try {
       const body = req.body as { base64Pdf?: string; fileName?: string };
       const base64Pdf = typeof body?.base64Pdf === 'string' ? body.base64Pdf.trim() : '';
@@ -369,6 +576,15 @@ async function startServer() {
   });
 
   app.post('/api/extract-production-order-text', async (req, res) => {
+    const user = authenticateRequest(req);
+    if (!user) {
+      res.status(401).json({ error: 'لطفاً ابتدا وارد سامانه شوید.' });
+      return;
+    }
+    if (!user.permissions.includes('production_planning') && user.role !== 'admin') {
+      res.status(403).json({ error: 'شما مجوز دسترسی به بخش برنامه ریزی تولید را ندارید.' });
+      return;
+    }
     try {
       const body = req.body as { textContent?: string };
       const textContent = typeof body?.textContent === 'string' ? body.textContent.trim() : '';

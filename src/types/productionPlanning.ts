@@ -117,11 +117,25 @@ export interface ProductionPlanRecord {
 }
 
 export type ActiveMenuPage =
+  | 'member_management'
   | 'production_planning'
   | 'planning_management'
   | 'sheet_management'
   | 'carton_management'
   | 'shipping_management';
+
+export type PermissionKey = ActiveMenuPage;
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  fullName: string;
+  role: 'admin' | 'member';
+  permissions: PermissionKey[];
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface MachineGroupDefinition {
   id: string;

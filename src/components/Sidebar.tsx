@@ -9,12 +9,14 @@ import {
   Factory,
   Layers,
   PackageCheck,
+  ShieldCheck,
   SlidersHorizontal,
   Truck,
+  Users,
   X,
 } from 'lucide-react';
-import type { ActiveMenuPage } from '../types/productionPlanning';
-import { formatNumberFa } from '../utils/planningLogic';
+import type { ActiveMenuPage, AuthUser } from '../types/productionPlanning';
+import { BRAND_LOGO_URL, formatNumberFa, hasPagePermission } from '../utils/planningLogic';
 
 interface SidebarProps {
   collapsed: boolean;
@@ -22,6 +24,8 @@ interface SidebarProps {
   onCloseMobile: () => void;
   activePage: ActiveMenuPage;
   onSelectPage: (page: ActiveMenuPage) => void;
+  currentUser: AuthUser;
+  membersCount: number;
   plannedCount: number;
   managementCount: number;
   sheetCount: number;
@@ -37,7 +41,6 @@ interface SidebarCategory {
   itemLabel: string;
   ItemIcon: React.ComponentType<{ className?: string }>;
   count: number;
-  accentClass?: string;
 }
 
 export function Sidebar({
@@ -46,6 +49,8 @@ export function Sidebar({
   onCloseMobile,
   activePage,
   onSelectPage,
+  currentUser,
+  membersCount,
   plannedCount,
   managementCount,
   sheetCount,
@@ -53,6 +58,7 @@ export function Sidebar({
   shippingCount,
 }: SidebarProps) {
   const [openGroups, setOpenGroups] = React.useState<Record<string, boolean>>({
+    admin: true,
     commercial: true,
     planning: true,
     sheet: true,
@@ -60,7 +66,16 @@ export function Sidebar({
     shipping: true,
   });
 
-  const categories: SidebarCategory[] = [
+  const allCategories: SidebarCategory[] = [
+    {
+      id: 'admin',
+      label: 'مدیر سامانه',
+      CategoryIcon: ShieldCheck,
+      page: 'member_management',
+      itemLabel: 'مدیریت اعضا',
+      ItemIcon: Users,
+      count: membersCount,
+    },
     {
       id: 'commercial',
       label: 'بازرگانی',
@@ -108,6 +123,8 @@ export function Sidebar({
     },
   ];
 
+  const categories = allCategories.filter((cat) => hasPagePermission(currentUser, cat.page));
+
   const toggleGroup = (id: string) => {
     setOpenGroups((prev) => ({ ...prev, [id]: !prev[id] }));
   };
@@ -119,42 +136,25 @@ export function Sidebar({
 
   const sidebarContent = (
     <div className="flex h-full flex-col bg-white dark:bg-[#162033] border-l border-[#EEEEEE] dark:border-slate-800">
-      {/* Brand Header */}
-      <div className="flex h-[68px] shrink-0 items-center justify-between border-b border-[#F3F3F3] dark:border-slate-800 px-5">
-        <div className="flex items-center gap-2.5 text-right">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#EEF5FF] dark:bg-[#589BFF]/15 text-[#589BFF]">
-            <svg
-              width="22"
-              height="22"
-              viewBox="0 0 24 24"
-              fill="none"
-              xmlns="http://www.w3.org/2000/svg"
-              aria-hidden="true"
-            >
-              <path
-                d="M12 2.75L20.5 7.5V16.5L12 21.25L3.5 16.5V7.5L12 2.75Z"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinejoin="round"
-              />
-              <path
-                d="M12 12L20.5 7.5M12 12V21.25M12 12L3.5 7.5"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinejoin="round"
-              />
-              <path
-                d="M7.75 5.125L16.25 9.875"
-                stroke="currentColor"
-                strokeWidth="1.75"
-                strokeLinecap="round"
-              />
-            </svg>
-          </span>
+      {/* Brand Header with Attached Logo */}
+      <div className="flex h-[74px] shrink-0 items-center justify-between border-b border-[#F3F3F3] dark:border-slate-800 px-4">
+        <div className="flex items-center gap-2.5 text-right min-w-0">
+          <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full border border-[#E5E7EB] bg-white p-0.5 shadow-xs dark:border-slate-700">
+            <img
+              src={BRAND_LOGO_URL}
+              alt="لوگو کارتن محمد"
+              className="h-full w-full object-contain"
+            />
+          </div>
           {!collapsed && (
-            <span className="text-[19px] font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
-              کارتن‌یار
-            </span>
+            <div className="min-w-0">
+              <span className="block text-[17px] font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap leading-tight">
+                کارتن محمد
+              </span>
+              <span className="block text-[10.5px] font-semibold text-[#8D9EB5] whitespace-nowrap">
+                سامانه برنامه‌ریزی و تولید
+              </span>
+            </div>
           )}
         </div>
 
@@ -247,7 +247,7 @@ export function Sidebar({
 
       {!collapsed && (
         <div className="border-t border-[#F3F3F3] dark:border-slate-800 px-5 py-3 text-[11.5px] text-[#8D9EB5] dark:text-slate-500">
-          سامانه جامع تولید و ارسال کارتن
+          کارتن محمد — واحد طراحی و تولید
         </div>
       )}
     </div>

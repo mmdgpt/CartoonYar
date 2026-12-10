@@ -1,5 +1,8 @@
 import type {
+  ActiveMenuPage,
+  AuthUser,
   FeasibilityChoice,
+  PermissionKey,
   ProductionPlanDraft,
   ProductionStage,
   ProductionStatusTone,
@@ -322,4 +325,74 @@ export function getMachinesForUnit(
 ): string[] {
   const allowed = new Set(unit === 'sheet' ? SHEET_UNIT_MACHINES : CARTON_UNIT_MACHINES);
   return selectedMachines.filter((machine) => allowed.has(machine));
+}
+
+export const BRAND_LOGO_URL = '/assets/aistudio/___________cc59e002.png';
+
+export interface PermissionOptionItem {
+  key: PermissionKey;
+  category: string;
+  label: string;
+  description: string;
+}
+
+export const PERMISSION_OPTIONS: readonly PermissionOptionItem[] = [
+  {
+    key: 'member_management',
+    category: 'مدیر سامانه',
+    label: 'مدیریت اعضا',
+    description: 'ساخت کاربر، تعیین رمز عبور و مدیریت سطح دسترسی اعضا',
+  },
+  {
+    key: 'production_planning',
+    category: 'بازرگانی',
+    label: 'برنامه ریزی تولید',
+    description: 'آپلود اکسل دستور تولید، تاریخ نیاز مشتری و تعیین امکان تولید',
+  },
+  {
+    key: 'planning_management',
+    category: 'برنامه ریزی',
+    label: 'مدیریت برنامه ریزی',
+    description: 'تعیین موقعیت تولید و تخصیص خطوط و دستگاه‌های ۱۸ گانه',
+  },
+  {
+    key: 'sheet_management',
+    category: 'ورق سازی',
+    label: 'مدیریت ورق سازی',
+    description: 'دریافت مشخصات خط ورق، جدول کاغذ و ثبت تولید ورق',
+  },
+  {
+    key: 'carton_management',
+    category: 'کارتن سازی',
+    label: 'مدیریت کارتن سازی',
+    description: 'دریافت مشخصات کلیشه و قالب، پیگیری دستگاه‌ها و ثبت تبدیل',
+  },
+  {
+    key: 'shipping_management',
+    category: 'ارسال',
+    label: 'مدیریت ارسال',
+    description: 'مشاهده آدرس حمل و رابط، ثبت بارنامه، راننده و تایید تحویل',
+  },
+] as const;
+
+export const ALL_PERMISSION_KEYS: readonly PermissionKey[] = PERMISSION_OPTIONS.map((p) => p.key);
+
+export function hasPagePermission(user: AuthUser | null, page: ActiveMenuPage): boolean {
+  if (!user || !user.isActive) return false;
+  if (user.role === 'admin') return true;
+  return user.permissions.includes(page);
+}
+
+export function getDefaultPermittedPage(user: AuthUser | null): ActiveMenuPage | null {
+  if (!user || !user.isActive) return null;
+  if (user.role === 'admin') return 'member_management';
+  const ordered: ActiveMenuPage[] = [
+    'member_management',
+    'production_planning',
+    'planning_management',
+    'sheet_management',
+    'carton_management',
+    'shipping_management',
+  ];
+  return ordered.find((page) => user.permissions.includes(page)) ?? null;
 }
