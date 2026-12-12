@@ -2,6 +2,9 @@ import React from 'react';
 import { CheckCircle2, ShieldAlert } from 'lucide-react';
 import type {
   ActiveMenuPage,
+  ActivityLogActionType,
+  ActivityLogCategory,
+  ActivityLogEntry,
   AuthUser,
   CartonUnitExecution,
   CommercialApprovalExecution,
@@ -36,6 +39,11 @@ import {
   triggerJsonBackupDownload,
   trimSnapshotsList,
 } from './utils/backupUtils';
+import {
+  createActivityLogEntry,
+  isValidActivityLogEntry,
+  prependActivityLog,
+} from './utils/activityLogUtils';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { ExcelUploadCard } from './components/ExcelUploadCard';
@@ -56,6 +64,7 @@ import { LoginView } from './components/LoginView';
 import { AdminSetupView } from './components/AdminSetupView';
 import { MemberManagementView } from './components/MemberManagementView';
 import { SystemBackupView } from './components/SystemBackupView';
+import { ActivityLogsView } from './components/ActivityLogsView';
 import {
   authenticateLocalUser,
   claimLocalInitialAdmin,
@@ -72,6 +81,7 @@ const MANAGEMENT_STORAGE_KEY = 'kartonyar_planning_management_v1';
 const UNIT_EXECUTIONS_STORAGE_KEY = 'kartonyar_unit_executions_v1';
 const COMPLETED_ORDERS_STORAGE_KEY = 'kartonyar_completed_orders_v1';
 const BACKUP_SNAPSHOTS_STORAGE_KEY = 'kartonyar_backup_snapshots_v1';
+const ACTIVITY_LOGS_STORAGE_KEY = 'kartonyar_activity_logs_v1';
 
 interface PersistedState {
   records: ProductionPlanRecord[];
@@ -145,6 +155,18 @@ function loadBackupSnapshots(): SiteBackupSnapshot[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? trimSnapshotsList(parsed as SiteBackupSnapshot[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadActivityLogs(): ActivityLogEntry[] {
+  try {
+    const raw = window.localStorage.getItem(ACTIVITY_LOGS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(isValidActivityLogEntry);
   } catch {
     return [];
   }
@@ -230,6 +252,9 @@ export default function App() {
   const [backupSnapshots, setBackupSnapshots] = React.useState<SiteBackupSnapshot[]>(() =>
     loadBackupSnapshots()
   );
+  const [activityLogs, setActivityLogs] = React.useState<ActivityLogEntry[]>(() =>
+    loadActivityLogs()
+  );
   const [darkMode, setDarkMode] = React.useState<boolean>(initialState.darkMode);
   const [draft, setDraft] = React.useState<ProductionPlanDraft>(() => createEmptyDraft());
   const [editingRecordId, setEditingRecordId] = React.useState<string | null>(null);
@@ -249,6 +274,30 @@ export default function App() {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 3200);
   }, []);
+
+  const recordActivity = React.useCallback(
+    (params: {
+      category: ActivityLogCategory;
+      sectionLabel: string;
+      actionType: ActivityLogActionType;
+      actionTitle: string;
+      description: string;
+      entityLabel?: string;
+      actorOverride?: Pick<AuthUser, 'id' | 'fullName' | 'username' | 'role'> | null;
+    }) => {
+      const entry = createActivityLogEntry({
+        category: params.category,
+        sectionLabel: params.sectionLabel,
+        actionType: params.actionType,
+        actionTitle: params.actionTitle,
+        description: params.description,
+        entityLabel: params.entityLabel,
+        actor: params.actorOverride !== undefined ? params.actorOverride : currentUser,
+      });
+      setActivityLogs((prev) => prependActivityLog(prev, entry));
+    },
+    [currentUser]
+  );
 
   const refreshAuthStatus = React.useCallback(async () => {
     setAuthStatusLoading(true);
@@ -391,6 +440,7 @@ export default function App() {
   };
 
   const handleAuthenticated = (token: string, user: AuthUser) => {
+    const wasInitialSetup = needsAdminSetup;
     setAuthToken(token);
     setCurrentUser(user);
     setNeedsAdminSetup(false);
@@ -398,11 +448,34 @@ export default function App() {
     if (defaultPage) {
       setActivePage(defaultPage);
     }
+    recordActivity({
+      category: 'auth',
+      sectionLabel: 'احراز هویت و نشست کاربری',
+      actionType: 'auth',
+      actionTitle: wasInitialSetup ? 'تعریف مدیر سامانه اولیه و ورود' : 'ورود به سامانه',
+      description: wasInitialSetup
+        ? `حساب مدیر سامانه اولیه برای «${user.fullName}» (${user.username}) ثبت شد و کاربر وارد سامانه گردید.`
+        : `ورود موفق کاربر «${user.fullName}» (${user.username}) به سامانه کارتن محمد.`,
+      entityLabel: user.username,
+      actorOverride: user,
+    });
     showToast(`خوش آمدید، ${user.fullName}`);
   };
 
   const handleLogout = async () => {
     const tokenToRevoke = authToken;
+    const leavingUser = currentUser;
+    if (leavingUser) {
+      recordActivity({
+        category: 'auth',
+        sectionLabel: 'احراز هویت و نشست کاربری',
+        actionType: 'auth',
+        actionTitle: 'خروج از سامانه',
+        description: `کاربر «${leavingUser.fullName}» (${leavingUser.username}) از نشست فعال سامانه خارج شد.`,
+        entityLabel: leavingUser.username,
+        actorOverride: leavingUser,
+      });
+    }
     setAuthToken(null);
     setCurrentUser(null);
     setMembers([]);
@@ -432,6 +505,14 @@ export default function App() {
       const result = await createLocalMember(payload);
       if (!result.ok) return { ok: false, error: result.error };
       setMembers((prev) => [result.member, ...prev]);
+      recordActivity({
+        category: 'members',
+        sectionLabel: 'مدیر سامانه / مدیریت اعضا',
+        actionType: 'create',
+        actionTitle: 'ایجاد عضو جدید',
+        entityLabel: result.member.username,
+        description: `ایجاد حساب کاربری «${result.member.fullName}» (${result.member.username}) با ${toPersianDigits(result.member.permissions.length)} دسترسی (${result.member.isActive ? 'فعال' : 'غیرفعال'}).`,
+      });
       showToast(`عضو «${result.member.fullName}» با موفقیت ایجاد شد.`);
       return { ok: true };
     }
@@ -449,6 +530,14 @@ export default function App() {
         return { ok: false, error: data.error || 'خطا در ایجاد عضو جدید.' };
       }
       setMembers((prev) => [data.member!, ...prev]);
+      recordActivity({
+        category: 'members',
+        sectionLabel: 'مدیر سامانه / مدیریت اعضا',
+        actionType: 'create',
+        actionTitle: 'ایجاد عضو جدید',
+        entityLabel: data.member.username,
+        description: `ایجاد حساب کاربری «${data.member.fullName}» (${data.member.username}) با ${toPersianDigits(data.member.permissions.length)} دسترسی (${data.member.isActive ? 'فعال' : 'غیرفعال'}).`,
+      });
       showToast(`عضو «${data.member.fullName}» با موفقیت ایجاد شد.`);
       return { ok: true };
     } catch {
@@ -467,6 +556,8 @@ export default function App() {
     }
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!authToken || !currentUser) return { ok: false, error: 'نشست کاربری معتبر نیست.' };
+    const passwordChangedNote =
+      payload.password && payload.password.trim().length > 0 ? ' (رمز عبور نیز تغییر یافت)' : '';
     if (authMode === 'local') {
       const result = await updateLocalMember(memberId, payload, currentUser.role);
       if (!result.ok) return { ok: false, error: result.error };
@@ -474,6 +565,14 @@ export default function App() {
       if (currentUser.id === memberId) {
         setCurrentUser(result.member);
       }
+      recordActivity({
+        category: 'members',
+        sectionLabel: 'مدیر سامانه / مدیریت اعضا',
+        actionType: 'update',
+        actionTitle: 'ویرایش اطلاعات و دسترسی عضو',
+        entityLabel: result.member.username,
+        description: `به‌روزرسانی عضو «${result.member.fullName}» (${result.member.username}) — وضعیت: ${result.member.isActive ? 'فعال' : 'غیرفعال'}، تعداد دسترسی‌ها: ${toPersianDigits(result.member.permissions.length)}${passwordChangedNote}.`,
+      });
       showToast(`اطلاعات و دسترسی‌های «${result.member.fullName}» به‌روزرسانی شد.`);
       return { ok: true };
     }
@@ -494,6 +593,14 @@ export default function App() {
       if (currentUser?.id === memberId) {
         setCurrentUser(data.member);
       }
+      recordActivity({
+        category: 'members',
+        sectionLabel: 'مدیر سامانه / مدیریت اعضا',
+        actionType: 'update',
+        actionTitle: 'ویرایش اطلاعات و دسترسی عضو',
+        entityLabel: data.member.username,
+        description: `به‌روزرسانی عضو «${data.member.fullName}» (${data.member.username}) — وضعیت: ${data.member.isActive ? 'فعال' : 'غیرفعال'}، تعداد دسترسی‌ها: ${toPersianDigits(data.member.permissions.length)}${passwordChangedNote}.`,
+      });
       showToast(`اطلاعات و دسترسی‌های «${data.member.fullName}» به‌روزرسانی شد.`);
       return { ok: true };
     } catch {
@@ -503,10 +610,19 @@ export default function App() {
 
   const handleDeleteMember = async (memberId: string): Promise<{ ok: boolean; error?: string }> => {
     if (!authToken || !currentUser) return { ok: false, error: 'نشست کاربری معتبر نیست.' };
+    const targetMember = members.find((m) => m.id === memberId);
     if (authMode === 'local') {
       const result = deleteLocalMember(memberId, currentUser.id);
       if (!result.ok) return { ok: false, error: result.error };
       setMembers((prev) => prev.filter((m) => m.id !== memberId));
+      recordActivity({
+        category: 'members',
+        sectionLabel: 'مدیر سامانه / مدیریت اعضا',
+        actionType: 'delete',
+        actionTitle: 'حذف عضو سامانه',
+        entityLabel: targetMember?.username ?? memberId,
+        description: `حساب کاربری «${targetMember?.fullName ?? 'کاربر'}» (${targetMember?.username ?? memberId}) از سامانه حذف شد.`,
+      });
       showToast('عضو مورد نظر از سامانه حذف شد.');
       return { ok: true };
     }
@@ -520,6 +636,14 @@ export default function App() {
         return { ok: false, error: data.error || 'خطا در حذف عضو.' };
       }
       setMembers((prev) => prev.filter((m) => m.id !== memberId));
+      recordActivity({
+        category: 'members',
+        sectionLabel: 'مدیر سامانه / مدیریت اعضا',
+        actionType: 'delete',
+        actionTitle: 'حذف عضو سامانه',
+        entityLabel: targetMember?.username ?? memberId,
+        description: `حساب کاربری «${targetMember?.fullName ?? 'کاربر'}» (${targetMember?.username ?? memberId}) از سامانه حذف شد.`,
+      });
       showToast('عضو مورد نظر از سامانه حذف شد.');
       return { ok: true };
     } catch {
@@ -567,6 +691,14 @@ export default function App() {
       // Ignore storage errors
     }
   }, [backupSnapshots]);
+
+  React.useEffect(() => {
+    try {
+      window.localStorage.setItem(ACTIVITY_LOGS_STORAGE_KEY, JSON.stringify(activityLogs));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [activityLogs]);
 
   React.useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -670,17 +802,37 @@ export default function App() {
       updatedAt: `۱۴۰۵/۰۹/۱۵ - ${timeFa}`,
     };
 
+    const productCodeFa = toPersianDigits(newRecord.pdfData.headerSpecs.productCode);
+    const feasibilityFa =
+      newRecord.feasibility === 'can_produce' ? 'قابل تولید' : 'غیرقابل تولید';
+
     if (editingRecordId) {
       setRecords((prev) =>
         prev.map((item) => (item.id === editingRecordId ? newRecord : item))
       );
+      recordActivity({
+        category: 'commercial',
+        sectionLabel: 'بازرگانی / برنامه ریزی تولید',
+        actionType: 'update',
+        actionTitle: 'ویرایش دستور تولید',
+        entityLabel: `کد ${productCodeFa}`,
+        description: `ویرایش دستور تولید مشتری «${newRecord.pdfData.headerSpecs.customerName}» (${newRecord.pdfData.headerSpecs.cartonName}) — وضعیت: ${feasibilityFa} (${newRecord.subOption})، تاریخ نیاز: ${toPersianDigits(newRecord.customerRequiredDate)}.`,
+      });
       showToast(
-        `برنامه‌ریزی دستور تولید ${toPersianDigits(newRecord.pdfData.headerSpecs.productCode)} به‌روزرسانی شد.`
+        `برنامه‌ریزی دستور تولید ${productCodeFa} به‌روزرسانی شد.`
       );
     } else {
       setRecords((prev) => [newRecord, ...prev]);
+      recordActivity({
+        category: 'commercial',
+        sectionLabel: 'بازرگانی / برنامه ریزی تولید',
+        actionType: 'create',
+        actionTitle: 'ثبت دستور تولید جدید',
+        entityLabel: `کد ${productCodeFa}`,
+        description: `ثبت دستور تولید مشتری «${newRecord.pdfData.headerSpecs.customerName}» (${newRecord.pdfData.headerSpecs.cartonName}) — وضعیت: ${feasibilityFa} (${newRecord.subOption})، تاریخ نیاز: ${toPersianDigits(newRecord.customerRequiredDate)}.`,
+      });
       showToast(
-        `برنامه‌ریزی دستور تولید ${toPersianDigits(newRecord.pdfData.headerSpecs.productCode)} ثبت شد.`
+        `برنامه‌ریزی دستور تولید ${productCodeFa} ثبت شد.`
       );
     }
 
@@ -706,12 +858,25 @@ export default function App() {
   };
 
   const handleDeleteRecord = (recordId: string) => {
+    const targetRecord = records.find((item) => item.id === recordId);
     setRecords((prev) => prev.filter((item) => item.id !== recordId));
     if (editingRecordId === recordId) {
       setEditingRecordId(null);
       setDraft(createEmptyDraft());
       setExtractionMethodLabel(null);
     }
+    recordActivity({
+      category: 'commercial',
+      sectionLabel: 'بازرگانی / برنامه ریزی تولید',
+      actionType: 'delete',
+      actionTitle: 'حذف دستور تولید',
+      entityLabel: targetRecord
+        ? `کد ${toPersianDigits(targetRecord.pdfData.headerSpecs.productCode)}`
+        : recordId,
+      description: targetRecord
+        ? `دستور تولید مشتری «${targetRecord.pdfData.headerSpecs.customerName}» (${targetRecord.pdfData.headerSpecs.cartonName}) از لیست برنامه‌ریزی تولید حذف شد.`
+        : 'یک دستور تولید از لیست برنامه‌ریزی تولید حذف شد.',
+    });
     showToast('سفارش از لیست برنامه‌ریزی حذف شد.');
   };
 
@@ -724,6 +889,7 @@ export default function App() {
     const hh = String(now.getHours()).padStart(2, '0');
     const mm = String(now.getMinutes()).padStart(2, '0');
     const timeFa = toPersianDigits(`${hh}:${mm}`);
+    const existingRecord = managementRecords.find((item) => item.orderId === order.id);
 
     setManagementRecords((prev) => {
       const existing = prev.find((item) => item.orderId === order.id);
@@ -752,14 +918,38 @@ export default function App() {
       return [nextRecord, ...prev];
     });
 
+    const productCodeFa = toPersianDigits(order.pdfData.headerSpecs.productCode);
+    const machinesLabel = selectedMachines.join('، ');
+    if (existingRecord) {
+      const stageChanged = existingRecord.stage !== stage;
+      recordActivity({
+        category: 'planning',
+        sectionLabel: 'برنامه ریزی / مدیریت برنامه ریزی',
+        actionType: stageChanged ? 'stage_change' : 'update',
+        actionTitle: stageChanged ? 'تغییر مرحله و ایستگاه‌های سفارش' : 'ویرایش ایستگاه‌های سفارش',
+        entityLabel: `کد ${productCodeFa}`,
+        description: `مشتری «${order.pdfData.headerSpecs.customerName}» — مرحله: «${existingRecord.stage}» به «${stage}» | ایستگاه‌ها (${toPersianDigits(selectedMachines.length)}): ${machinesLabel}.`,
+      });
+    } else {
+      recordActivity({
+        category: 'planning',
+        sectionLabel: 'برنامه ریزی / مدیریت برنامه ریزی',
+        actionType: 'create',
+        actionTitle: 'تخصیص ایستگاه‌ها و ارجاع سفارش',
+        entityLabel: `کد ${productCodeFa}`,
+        description: `سفارش مشتری «${order.pdfData.headerSpecs.customerName}» به واحد «${stage}» ارجاع شد | ایستگاه‌ها (${toPersianDigits(selectedMachines.length)}): ${machinesLabel}.`,
+      });
+    }
+
     showToast(
       stage === 'پایان'
-        ? `مدیریت برنامه‌ریزی سفارش ${toPersianDigits(order.pdfData.headerSpecs.productCode)} با وضعیت «پایان» ذخیره شد.`
-        : `اطلاعات سفارش ${toPersianDigits(order.pdfData.headerSpecs.productCode)} به واحد «${stage}» ارسال شد.`
+        ? `مدیریت برنامه‌ریزی سفارش ${productCodeFa} با وضعیت «پایان» ذخیره شد.`
+        : `اطلاعات سفارش ${productCodeFa} به واحد «${stage}» ارسال شد.`
     );
   };
 
   const handleQuickUpdateManagementStage = (recordId: string, nextStage: ProductionStage) => {
+    const targetRecord = managementRecords.find((item) => item.id === recordId);
     setManagementRecords((prev) =>
       prev.map((item) =>
         item.id === recordId
@@ -767,6 +957,18 @@ export default function App() {
           : item
       )
     );
+    recordActivity({
+      category: 'planning',
+      sectionLabel: 'برنامه ریزی / مدیریت برنامه ریزی',
+      actionType: 'stage_change',
+      actionTitle: 'تغییر سریع مرحله سفارش',
+      entityLabel: targetRecord
+        ? `کد ${toPersianDigits(targetRecord.orderSnapshot.pdfData.headerSpecs.productCode)}`
+        : recordId,
+      description: targetRecord
+        ? `تغییر مرحله سفارش مشتری «${targetRecord.orderSnapshot.pdfData.headerSpecs.customerName}» از «${targetRecord.stage}» به «${nextStage}».`
+        : `مرحله سفارش به «${nextStage}» تغییر یافت.`,
+    });
     showToast(
       nextStage === 'پایان'
         ? 'موقعیت سفارش به «پایان» تغییر یافت.'
@@ -775,7 +977,20 @@ export default function App() {
   };
 
   const handleDeleteManagementRecord = (recordId: string) => {
+    const targetRecord = managementRecords.find((item) => item.id === recordId);
     setManagementRecords((prev) => prev.filter((item) => item.id !== recordId));
+    recordActivity({
+      category: 'planning',
+      sectionLabel: 'برنامه ریزی / مدیریت برنامه ریزی',
+      actionType: 'delete',
+      actionTitle: 'حذف تخصیص ایستگاه‌های سفارش',
+      entityLabel: targetRecord
+        ? `کد ${toPersianDigits(targetRecord.orderSnapshot.pdfData.headerSpecs.productCode)}`
+        : recordId,
+      description: targetRecord
+        ? `تخصیص برنامه‌ریزی سفارش مشتری «${targetRecord.orderSnapshot.pdfData.headerSpecs.customerName}» (مرحله «${targetRecord.stage}») حذف شد.`
+        : 'تخصیص ایستگاه‌های یک سفارش حذف شد.',
+    });
     showToast('تخصیص ایستگاه‌های سفارش حذف شد.');
   };
 
@@ -792,6 +1007,8 @@ export default function App() {
     advanceToCarton = false
   ) => {
     const timestamp = getCurrentTimeFa();
+    const productCodeFa = toPersianDigits(record.orderSnapshot.pdfData.headerSpecs.productCode);
+    const customerName = record.orderSnapshot.pdfData.headerSpecs.customerName;
     setUnitExecutions((prev) => ({
       ...prev,
       [record.orderId]: {
@@ -808,8 +1025,24 @@ export default function App() {
             : item
         )
       );
+      recordActivity({
+        category: 'sheet',
+        sectionLabel: 'ورق سازی / مدیریت ورق سازی',
+        actionType: 'stage_change',
+        actionTitle: 'تکمیل ورق‌سازی و ارجاع به کارتن‌سازی',
+        entityLabel: `کد ${productCodeFa}`,
+        description: `مشتری «${customerName}» — تولید: ${toPersianDigits(execution.producedSheetCount)} ورق، ضایعات: ${toPersianDigits(execution.wasteSheetCount)}، مسئول: ${execution.operatorName} — به واحد «کارتن سازی» ارجاع شد.`,
+      });
       showToast('ورق‌سازی تکمیل و اطلاعات سفارش به واحد «کارتن سازی» ارسال شد.');
     } else {
+      recordActivity({
+        category: 'sheet',
+        sectionLabel: 'ورق سازی / مدیریت ورق سازی',
+        actionType: 'update',
+        actionTitle: 'ثبت گزارش واحد ورق‌سازی',
+        entityLabel: `کد ${productCodeFa}`,
+        description: `مشتری «${customerName}» — وضعیت: «${execution.status}»، تولید: ${toPersianDigits(execution.producedSheetCount)} ورق، ضایعات: ${toPersianDigits(execution.wasteSheetCount)}، مسئول: ${execution.operatorName}.`,
+      });
       showToast('گزارش واحد ورق‌سازی ذخیره شد.');
     }
   };
@@ -820,6 +1053,8 @@ export default function App() {
     advanceToCommercialApproval = false
   ) => {
     const timestamp = getCurrentTimeFa();
+    const productCodeFa = toPersianDigits(record.orderSnapshot.pdfData.headerSpecs.productCode);
+    const customerName = record.orderSnapshot.pdfData.headerSpecs.customerName;
     setUnitExecutions((prev) => ({
       ...prev,
       [record.orderId]: {
@@ -836,10 +1071,26 @@ export default function App() {
             : item
         )
       );
+      recordActivity({
+        category: 'carton',
+        sectionLabel: 'کارتن سازی / مدیریت کارتن سازی',
+        actionType: 'stage_change',
+        actionTitle: 'تکمیل کارتن‌سازی و ارسال به تاییدیه بازرگانی',
+        entityLabel: `کد ${productCodeFa}`,
+        description: `مشتری «${customerName}» — تولید: ${toPersianDigits(execution.producedCartonCount)} عدد، پالت: ${toPersianDigits(execution.packedPalletCount)}، سرپرست: ${execution.supervisorName} — جهت چک نهایی به «تاییدیه بازرگانی» ارسال شد.`,
+      });
       showToast(
         'کارتن‌سازی تکمیل و سفارش جهت چک نهایی و تاییدیه ارسال به «بازرگانی / تاییدیه سفارش» ارسال شد.'
       );
     } else {
+      recordActivity({
+        category: 'carton',
+        sectionLabel: 'کارتن سازی / مدیریت کارتن سازی',
+        actionType: 'update',
+        actionTitle: 'ثبت گزارش واحد کارتن‌سازی',
+        entityLabel: `کد ${productCodeFa}`,
+        description: `مشتری «${customerName}» — وضعیت: «${execution.status}»، ایستگاه‌های تکمیل‌شده: ${toPersianDigits(execution.completedMachines.length)}، تولید: ${toPersianDigits(execution.producedCartonCount)} عدد، سرپرست: ${execution.supervisorName}.`,
+      });
       showToast('گزارش واحد کارتن‌سازی ذخیره شد.');
     }
   };
@@ -850,6 +1101,8 @@ export default function App() {
     action: CommercialApprovalAction
   ) => {
     const timestamp = getCurrentTimeFa();
+    const productCodeFa = toPersianDigits(record.orderSnapshot.pdfData.headerSpecs.productCode);
+    const customerName = record.orderSnapshot.pdfData.headerSpecs.customerName;
     setUnitExecutions((prev) => ({
       ...prev,
       [record.orderId]: {
@@ -866,6 +1119,14 @@ export default function App() {
             : item
         )
       );
+      recordActivity({
+        category: 'approval',
+        sectionLabel: 'بازرگانی / تاییدیه سفارش',
+        actionType: 'approve',
+        actionTitle: 'صدور تاییدیه نهایی و ارجاع به ارسال',
+        entityLabel: `کد ${productCodeFa}`,
+        description: `مشتری «${customerName}» — تاییدکننده: ${execution.approverName} (${toPersianDigits(execution.approvalDate)}) — چک نهایی تکمیل و سفارش به واحد «ارسال» منتقل شد.`,
+      });
       showToast('تاییدیه نهایی ارسال صادر شد و سفارش جهت ارسال بار به واحد «ارسال» منتقل گردید.');
     } else if (action === 'return_to_carton') {
       setManagementRecords((prev) =>
@@ -875,8 +1136,24 @@ export default function App() {
             : item
         )
       );
+      recordActivity({
+        category: 'approval',
+        sectionLabel: 'بازرگانی / تاییدیه سفارش',
+        actionType: 'stage_change',
+        actionTitle: 'بازگشت سفارش به کارتن‌سازی',
+        entityLabel: `کد ${productCodeFa}`,
+        description: `مشتری «${customerName}» — بررسی‌کننده: ${execution.approverName} — سفارش جهت اصلاح و بازبینی مجدد به واحد «کارتن سازی» بازگردانده شد.`,
+      });
       showToast('سفارش جهت بازبینی مجدد به واحد «کارتن سازی» بازگردانده شد.');
     } else {
+      recordActivity({
+        category: 'approval',
+        sectionLabel: 'بازرگانی / تاییدیه سفارش',
+        actionType: 'update',
+        actionTitle: 'ذخیره بررسی نهایی بازرگانی',
+        entityLabel: `کد ${productCodeFa}`,
+        description: `مشتری «${customerName}» — وضعیت: «${execution.status}»، بررسی‌کننده: ${execution.approverName}.`,
+      });
       showToast('گزارش بررسی نهایی بازرگانی ذخیره شد.');
     }
   };
@@ -896,6 +1173,7 @@ export default function App() {
     if (completeOrder) {
       const linkedOrder =
         records.find((item) => item.id === record.orderId) ?? record.orderSnapshot;
+      const productCodeFa = toPersianDigits(linkedOrder.pdfData.headerSpecs.productCode);
       const existingUnitExec = unitExecutions[record.orderId] ?? {};
       const archivedRecord: CompletedOrderRecord = {
         id: `done-${record.orderId}-${Date.now()}`,
@@ -931,12 +1209,22 @@ export default function App() {
         setPendingManagementOrderId(null);
       }
 
+      recordActivity({
+        category: 'shipping',
+        sectionLabel: 'ارسال / مدیریت ارسال',
+        actionType: 'complete',
+        actionTitle: 'تحویل نهایی بار و بایگانی سفارش',
+        entityLabel: `کد ${productCodeFa}`,
+        description: `مشتری «${linkedOrder.pdfData.headerSpecs.customerName}» — راننده: ${execution.driverName}، پلاک: ${toPersianDigits(execution.vehiclePlate)}، بارنامه: ${toPersianDigits(execution.waybillNumber)}، تعداد ارسالی: ${toPersianDigits(execution.shippedQty)} — در «سفارشات پایان یافته» بایگانی شد.`,
+      });
+
       showToast(
-        `سفارش ${toPersianDigits(linkedOrder.pdfData.headerSpecs.productCode)} تحویل شد، از بخش‌های اجرایی حذف گردید و در «بازرگانی / سفارشات پایان یافته» بایگانی شد.`
+        `سفارش ${productCodeFa} تحویل شد، از بخش‌های اجرایی حذف گردید و در «بازرگانی / سفارشات پایان یافته» بایگانی شد.`
       );
       return;
     }
 
+    const productCodeFa = toPersianDigits(record.orderSnapshot.pdfData.headerSpecs.productCode);
     setUnitExecutions((prev) => ({
       ...prev,
       [record.orderId]: {
@@ -944,6 +1232,14 @@ export default function App() {
         shipping: finalShipping,
       },
     }));
+    recordActivity({
+      category: 'shipping',
+      sectionLabel: 'ارسال / مدیریت ارسال',
+      actionType: 'update',
+      actionTitle: 'ثبت گزارش بارگیری و ارسال',
+      entityLabel: `کد ${productCodeFa}`,
+      description: `مشتری «${record.orderSnapshot.pdfData.headerSpecs.customerName}» — وضعیت: «${execution.status}»، راننده: ${execution.driverName}، بارنامه: ${toPersianDigits(execution.waybillNumber)}، تعداد: ${toPersianDigits(execution.shippedQty)}.`,
+    });
     showToast('اطلاعات ارسال و بارگیری ذخیره شد.');
   };
 
@@ -963,6 +1259,7 @@ export default function App() {
       unitExecutions,
       completedOrders,
       members: activeMembers,
+      activityLogs,
       darkMode,
       createdBy: {
         username: currentUser?.username ?? 'admin',
@@ -994,18 +1291,41 @@ export default function App() {
     const payload = await buildCurrentBackupPayload(note);
     triggerJsonBackupDownload(payload);
     appendSnapshot(payload, note?.trim() || 'پشتیبان کامل (دانلودشده)');
+    recordActivity({
+      category: 'backup',
+      sectionLabel: 'مدیر سامانه / پشتیبان‌گیری اطلاعات',
+      actionType: 'backup_restore',
+      actionTitle: 'دریافت فایل پشتیبان JSON',
+      description: `فایل پشتیبان کامل اطلاعات سامانه دانلود و در تاریخچه ثبت شد${note?.trim() ? ` (یادداشت: «${note.trim()}»)` : ''}.`,
+    });
     showToast('فایل پشتیبان کامل سایت با موفقیت دانلود و در تاریخچه ثبت شد.');
   };
 
   const handleSaveLocalSnapshot = async (label?: string) => {
+    const resolvedLabel = label?.trim() || 'نقطه بازیابی دستی';
     const payload = await buildCurrentBackupPayload(label);
-    appendSnapshot(payload, label?.trim() || 'نقطه بازیابی دستی');
+    appendSnapshot(payload, resolvedLabel);
+    recordActivity({
+      category: 'backup',
+      sectionLabel: 'مدیر سامانه / پشتیبان‌گیری اطلاعات',
+      actionType: 'backup_restore',
+      actionTitle: 'ذخیره نقطه بازیابی سریع',
+      entityLabel: resolvedLabel,
+      description: `نقطه بازیابی سریع با برچسب «${resolvedLabel}» در سامانه ذخیره شد.`,
+    });
     showToast('نقطه بازیابی سریع با موفقیت در سامانه ذخیره شد.');
   };
 
   const handleExportFullExcel = async () => {
     const payload = await buildCurrentBackupPayload('خروجی اکسل جامع');
     exportFullSiteExcelReport(payload);
+    recordActivity({
+      category: 'backup',
+      sectionLabel: 'مدیر سامانه / پشتیبان‌گیری اطلاعات',
+      actionType: 'backup_restore',
+      actionTitle: 'دریافت خروجی اکسل جامع',
+      description: 'فایل اکسل چندشیتی شامل تمامی اطلاعات سامانه آماده و دانلود شد.',
+    });
     showToast('فایل اکسل جامع تمامی بخش‌های سایت آماده و دانلود شد.');
   };
 
@@ -1031,6 +1351,23 @@ export default function App() {
     setDraft(createEmptyDraft());
     setExtractionMethodLabel(null);
     setValidationErrors([]);
+
+    // Restore activity logs from backup if present, then prepend this restore event
+    const restoreLogEntry = createActivityLogEntry({
+      category: 'backup',
+      sectionLabel: 'مدیر سامانه / پشتیبان‌گیری اطلاعات',
+      actionType: 'backup_restore',
+      actionTitle: 'بازیابی اطلاعات سامانه از پشتیبان',
+      entityLabel: payload.createdAtFa,
+      description: `بازیابی ${toPersianDigits(payload.counts.records)} سفارش فعال، ${toPersianDigits(payload.counts.managementRecords)} برنامه‌ریزی و ${toPersianDigits(payload.counts.completedOrders)} سفارش پایان‌یافته از پشتیبان تاریخ ${payload.createdAtFa}.`,
+      actor: currentUser,
+    });
+    if (Array.isArray(payload.data.activityLogs)) {
+      const restoredLogs = payload.data.activityLogs.filter(isValidActivityLogEntry);
+      setActivityLogs(prependActivityLog(restoredLogs, restoreLogEntry));
+    } else {
+      setActivityLogs((prev) => prependActivityLog(prev, restoreLogEntry));
+    }
 
     // 3. Safely sync existing member profiles/permissions without touching passwords
     let memberWarning: string | undefined;
@@ -1079,7 +1416,18 @@ export default function App() {
   };
 
   const handleDeleteSnapshot = (snapshotId: string) => {
+    const targetSnap = backupSnapshots.find((item) => item.id === snapshotId);
     setBackupSnapshots((prev) => prev.filter((item) => item.id !== snapshotId));
+    recordActivity({
+      category: 'backup',
+      sectionLabel: 'مدیر سامانه / پشتیبان‌گیری اطلاعات',
+      actionType: 'delete',
+      actionTitle: 'حذف نقطه بازیابی',
+      entityLabel: targetSnap?.label ?? snapshotId,
+      description: targetSnap
+        ? `نقطه بازیابی «${targetSnap.label}» (${targetSnap.createdAtFa}) حذف شد.`
+        : 'یک نقطه بازیابی از تاریخچه حذف شد.',
+    });
     showToast('نقطه بازیابی مورد نظر حذف شد.');
   };
 
@@ -1102,8 +1450,9 @@ export default function App() {
         unitExecutions,
         completedOrders,
         members,
+        activityLogs,
       }),
-    [records, managementRecords, unitExecutions, completedOrders, members]
+    [records, managementRecords, unitExecutions, completedOrders, members, activityLogs]
   );
 
   const sheetCount = React.useMemo(
@@ -1185,6 +1534,7 @@ export default function App() {
         currentUser={currentUser}
         membersCount={members.length}
         backupCount={backupSnapshots.length}
+        activityLogsCount={activityLogs.length}
         plannedCount={records.length}
         approvalCount={approvalCount}
         completedCount={completedOrders.length}
@@ -1235,6 +1585,8 @@ export default function App() {
               onRestoreBackup={handleRestoreBackup}
               onDeleteSnapshot={handleDeleteSnapshot}
             />
+          ) : activePage === 'activity_logs' ? (
+            <ActivityLogsView logs={activityLogs} />
           ) : activePage === 'planning_dashboard' ? (
             <PlanningDashboardView
               orders={records}

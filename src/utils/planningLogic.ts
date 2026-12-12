@@ -375,6 +375,12 @@ export const PERMISSION_OPTIONS: readonly PermissionOptionItem[] = [
     description: 'تهیه نسخه پشتیبان کامل (JSON و اکسل)، ثبت نقطه بازیابی و بازیابی اطلاعات سایت',
   },
   {
+    key: 'activity_logs',
+    category: 'مدیر سامانه',
+    label: 'گزارش تغییرات و فعالیت‌ها',
+    description: 'مشاهده، دسته‌بندی و مرتب‌سازی تاریخچه کامل تمامی تغییرات سایت به همراه نام انجام‌دهنده',
+  },
+  {
     key: 'production_planning',
     category: 'بازرگانی',
     label: 'برنامه ریزی تولید',
@@ -438,6 +444,7 @@ export function getDefaultPermittedPage(user: AuthUser | null): ActiveMenuPage |
   const ordered: ActiveMenuPage[] = [
     'member_management',
     'system_backup',
+    'activity_logs',
     'production_planning',
     'order_approval',
     'completed_orders',

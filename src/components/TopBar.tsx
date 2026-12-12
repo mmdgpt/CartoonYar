@@ -23,6 +23,10 @@ const PAGE_META: Record<
     categoryLabel: 'مدیر سامانه',
     pageLabel: 'پشتیبان‌گیری از اطلاعات',
   },
+  activity_logs: {
+    categoryLabel: 'مدیر سامانه',
+    pageLabel: 'گزارش تغییرات و فعالیت‌ها',
+  },
   production_planning: {
     categoryLabel: 'بازرگانی',
     pageLabel: 'برنامه ریزی تولید',

@@ -124,6 +124,7 @@ export interface ProductionPlanRecord {
 export type ActiveMenuPage =
   | 'member_management'
   | 'system_backup'
+  | 'activity_logs'
   | 'production_planning'
   | 'order_approval'
   | 'completed_orders'
@@ -248,6 +249,45 @@ export interface CompletedOrderRecord {
   completedAt: string;
 }
 
+export type ActivityLogCategory =
+  | 'commercial'
+  | 'approval'
+  | 'planning'
+  | 'sheet'
+  | 'carton'
+  | 'shipping'
+  | 'members'
+  | 'backup'
+  | 'auth';
+
+export type ActivityLogActionType =
+  | 'create'
+  | 'update'
+  | 'delete'
+  | 'stage_change'
+  | 'approve'
+  | 'complete'
+  | 'backup_restore'
+  | 'auth';
+
+export type ActivityLogSortField = 'timestamp' | 'actor' | 'category' | 'actionType';
+
+export interface ActivityLogEntry {
+  id: string;
+  timestampIso: string;
+  timestampFa: string;
+  category: ActivityLogCategory;
+  sectionLabel: string;
+  actionType: ActivityLogActionType;
+  actionTitle: string;
+  description: string;
+  entityLabel?: string;
+  actorId: string;
+  actorName: string;
+  actorUsername: string;
+  actorRole: 'admin' | 'member';
+}
+
 export interface SiteBackupCounts {
   records: number;
   managementRecords: number;
@@ -262,6 +302,7 @@ export interface SiteBackupData {
   unitExecutions: UnitExecutionMap;
   completedOrders: CompletedOrderRecord[];
   members: AuthUser[];
+  activityLogs?: ActivityLogEntry[];
   settings: {
     darkMode: boolean;
   };

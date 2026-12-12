@@ -411,6 +411,9 @@ export async function updateLocalMember(
     if (!nextPermissions.includes('system_backup')) {
       nextPermissions = [...nextPermissions, 'system_backup'];
     }
+    if (!nextPermissions.includes('activity_logs')) {
+      nextPermissions = [...nextPermissions, 'activity_logs'];
+    }
   } else if (nextPermissions.length === 0) {
     return { ok: false, error: 'حداقل یک دسترسی (چک‌باکس) برای کاربر انتخاب کنید.' };
   }

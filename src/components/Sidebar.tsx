@@ -10,6 +10,7 @@ import {
   DatabaseBackup,
   Factory,
   FileCheck2,
+  History,
   Layers,
   LayoutDashboard,
   PackageCheck,
@@ -31,6 +32,7 @@ interface SidebarProps {
   currentUser: AuthUser;
   membersCount: number;
   backupCount: number;
+  activityLogsCount: number;
   plannedCount: number;
   approvalCount: number;
   completedCount: number;
@@ -63,6 +65,7 @@ export function Sidebar({
   currentUser,
   membersCount,
   backupCount,
+  activityLogsCount,
   plannedCount,
   approvalCount,
   completedCount,
@@ -97,6 +100,12 @@ export function Sidebar({
           itemLabel: 'پشتیبان‌گیری از اطلاعات',
           ItemIcon: DatabaseBackup,
           count: backupCount,
+        },
+        {
+          page: 'activity_logs',
+          itemLabel: 'گزارش تغییرات و فعالیت‌ها',
+          ItemIcon: History,
+          count: activityLogsCount,
         },
       ],
     },

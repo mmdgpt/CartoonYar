@@ -72,6 +72,14 @@ import {
   formatBytesFa,
   parseAndValidateSiteBackupJson,
 } from './backupUtils.ts';
+import {
+  createActivityLogEntry,
+  filterAndSortActivityLogs,
+  groupActivityLogsByActor,
+  groupActivityLogsByCategory,
+  isValidActivityLogEntry,
+  prependActivityLog,
+} from './activityLogUtils.ts';
 
 describe('Production Order Planning Logic & Exact Excel Coordinate Extraction', () => {
   it('exposes exact 8 options for can_produce and 2 options for cannot_produce', () => {
@@ -456,7 +464,7 @@ describe('Production Order Planning Logic & Exact Excel Coordinate Extraction', 
   });
 
   it('handles first-run admin setup, member RBAC permissions, token revocation, and permission helpers securely', () => {
-    assert.equal(PERMISSION_OPTIONS.length, 10);
+    assert.equal(PERMISSION_OPTIONS.length, 11);
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kartonyar-auth-test-'));
     try {
       const store = new AuthStore(tmpDir);
@@ -1093,6 +1101,145 @@ describe('Production Order Planning Logic & Exact Excel Coordinate Extraction', 
     if (opAuth.ok) {
       assert.equal(opAuth.user.fullName, 'اپراتور بروزرسانی‌شده');
       assert.deepEqual(opAuth.user.permissions, ['sheet_management', 'carton_management']);
+    }
+  });
+
+  it('records, caps, filters, sorts, groups, validates, and backs up activity audit logs accurately', async () => {
+    const adminActor = {
+      id: 'u-admin',
+      fullName: 'علی رضایی',
+      username: 'admin',
+      role: 'admin' as const,
+    };
+    const commercialActor = {
+      id: 'u-com',
+      fullName: 'سارا محمدی',
+      username: 'sara.com',
+      role: 'member' as const,
+    };
+    const shippingActor = {
+      id: 'u-ship',
+      fullName: 'بهرام کریمی',
+      username: 'bahram.ship',
+      role: 'member' as const,
+    };
+
+    const e1 = createActivityLogEntry({
+      category: 'commercial',
+      sectionLabel: 'بازرگانی / برنامه ریزی تولید',
+      actionType: 'create',
+      actionTitle: 'ثبت دستور تولید جدید',
+      entityLabel: 'کد ۲۰۱۸۰۱۱',
+      description: 'ثبت سفارش مشتری صنایع غذایی گلستان',
+      actor: commercialActor,
+      now: new Date('2026-12-01T08:00:00.000Z'),
+    });
+    const e2 = createActivityLogEntry({
+      category: 'shipping',
+      sectionLabel: 'ارسال / مدیریت ارسال',
+      actionType: 'complete',
+      actionTitle: 'تحویل نهایی بار و بایگانی سفارش',
+      entityLabel: 'کد ۳۰۹۰۱۱',
+      description: 'ارسال و تحویل کامل سفارش پارس با بارنامه WB-9041',
+      actor: shippingActor,
+      now: new Date('2026-12-01T10:30:00.000Z'),
+    });
+    const e3 = createActivityLogEntry({
+      category: 'members',
+      sectionLabel: 'مدیر سامانه / مدیریت اعضا',
+      actionType: 'update',
+      actionTitle: 'ویرایش اطلاعات و دسترسی عضو',
+      entityLabel: 'sara.com',
+      description: 'فعال‌سازی دسترسی تاییدیه سفارش برای کاربر سارا محمدی',
+      actor: adminActor,
+      now: new Date('2026-12-01T12:15:00.000Z'),
+    });
+
+    assert.equal(isValidActivityLogEntry(e1), true);
+    assert.equal(isValidActivityLogEntry({ id: 'bad' }), false);
+
+    // Prepend and enforce max entry cap
+    let logs = prependActivityLog([], e1, 2);
+    logs = prependActivityLog(logs, e2, 2);
+    logs = prependActivityLog(logs, e3, 2);
+    assert.equal(logs.length, 2);
+    assert.equal(logs[0]?.id, e3.id);
+
+    const allLogs = [e1, e2, e3];
+
+    // Default sort: timestamp desc (newest first)
+    assert.deepEqual(
+      filterAndSortActivityLogs(allLogs).map((item) => item.id),
+      [e3.id, e2.id, e1.id]
+    );
+
+    // Sort by timestamp asc (oldest first)
+    assert.deepEqual(
+      filterAndSortActivityLogs(allLogs, { sortBy: 'timestamp', sortDirection: 'asc' }).map(
+        (item) => item.id
+      ),
+      [e1.id, e2.id, e3.id]
+    );
+
+    // Sort by category asc (commercial=1, shipping=6, members=7)
+    assert.deepEqual(
+      filterAndSortActivityLogs(allLogs, { sortBy: 'category', sortDirection: 'asc' }).map(
+        (item) => item.category
+      ),
+      ['commercial', 'shipping', 'members']
+    );
+
+    // Sort by actionType asc (create=1, update=2, complete=6)
+    assert.deepEqual(
+      filterAndSortActivityLogs(allLogs, { sortBy: 'actionType', sortDirection: 'asc' }).map(
+        (item) => item.actionType
+      ),
+      ['create', 'update', 'complete']
+    );
+
+    // Sort by actor asc (Persian alphabetical: بهرام، سارا، علی)
+    assert.deepEqual(
+      filterAndSortActivityLogs(allLogs, { sortBy: 'actor', sortDirection: 'asc' }).map(
+        (item) => item.actorUsername
+      ),
+      ['bahram.ship', 'sara.com', 'admin']
+    );
+
+    // Filter by category, actor, actionType, and normalized Persian/digit search
+    assert.equal(filterAndSortActivityLogs(allLogs, { category: 'shipping' }).length, 1);
+    assert.equal(filterAndSortActivityLogs(allLogs, { actorUsername: 'sara.com' }).length, 1);
+    assert.equal(filterAndSortActivityLogs(allLogs, { actionType: 'update' }).length, 1);
+    assert.equal(filterAndSortActivityLogs(allLogs, { searchQuery: '2018011' })[0]?.id, e1.id);
+    assert.equal(filterAndSortActivityLogs(allLogs, { searchQuery: 'گلسـ'.slice(0, 3) }).length, 1);
+
+    // Grouping by category and by actor
+    const byCat = groupActivityLogsByCategory(allLogs);
+    assert.deepEqual(
+      byCat.map((g) => g.key),
+      ['commercial', 'shipping', 'members']
+    );
+    const byActor = groupActivityLogsByActor([e1, e2, e3, { ...e1, id: 'e4' }]);
+    assert.equal(byActor[0]?.key, 'sara.com');
+    assert.equal(byActor[0]?.items.length, 2);
+
+    // Backup payload round-trip preserves activityLogs & verifies SHA-256 checksum
+    const backupWithLogs = await createSiteBackupPayload({
+      records: [],
+      managementRecords: [],
+      unitExecutions: {},
+      completedOrders: [],
+      members: [],
+      activityLogs: allLogs,
+      darkMode: false,
+      createdBy: { username: 'admin', fullName: 'علی رضایی' },
+      createdAtFa: '۱۴۰۵/۰۹/۱۹ - ۱۴:۰۰',
+    });
+    const parsed = await parseAndValidateSiteBackupJson(JSON.stringify(backupWithLogs));
+    assert.equal(parsed.ok, true);
+    if (parsed.ok) {
+      assert.equal(parsed.checksumVerified, true);
+      assert.equal(parsed.payload.data.activityLogs?.length, 3);
+      assert.equal(parsed.payload.data.activityLogs?.[0]?.actorUsername, 'sara.com');
     }
   });
 });

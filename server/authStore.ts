@@ -5,6 +5,7 @@ import path from 'node:path';
 export const ALL_PERMISSION_KEYS = [
   'member_management',
   'system_backup',
+  'activity_logs',
   'production_planning',
   'order_approval',
   'completed_orders',
@@ -504,13 +505,16 @@ export class AuthStore {
     let nextPermissions =
       input.permissions !== undefined ? sanitizePermissions(input.permissions) : current.permissions;
 
-    // Ensure primary admin always keeps member_management & system_backup access & remains active
+    // Ensure primary admin always keeps admin panel permissions & remains active
     if (current.role === 'admin') {
       if (!nextPermissions.includes('member_management')) {
         nextPermissions = ['member_management', ...nextPermissions];
       }
       if (!nextPermissions.includes('system_backup')) {
         nextPermissions = [...nextPermissions, 'system_backup'];
+      }
+      if (!nextPermissions.includes('activity_logs')) {
+        nextPermissions = [...nextPermissions, 'activity_logs'];
       }
     } else if (nextPermissions.length === 0) {
       return {

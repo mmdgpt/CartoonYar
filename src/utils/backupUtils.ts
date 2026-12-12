@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import type {
+  ActivityLogEntry,
   AuthUser,
   CompletedOrderRecord,
   PermissionKey,
@@ -11,6 +12,11 @@ import type {
   SiteBackupSnapshot,
   UnitExecutionMap,
 } from '../types/productionPlanning.ts';
+import {
+  ACTIVITY_ACTION_META,
+  ACTIVITY_CATEGORY_META,
+  isValidActivityLogEntry,
+} from './activityLogUtils.ts';
 import {
   ALL_PERMISSION_KEYS,
   PRODUCTION_STAGES,
@@ -82,6 +88,7 @@ export async function createSiteBackupPayload(params: {
   unitExecutions: UnitExecutionMap;
   completedOrders: CompletedOrderRecord[];
   members: AuthUser[];
+  activityLogs?: ActivityLogEntry[];
   darkMode: boolean;
   createdBy: { username: string; fullName: string };
   createdAtFa: string;
@@ -101,6 +108,7 @@ export async function createSiteBackupPayload(params: {
     unitExecutions: safeUnitExecutions,
     completedOrders: params.completedOrders,
     members: safeMembers,
+    ...(Array.isArray(params.activityLogs) ? { activityLogs: params.activityLogs } : {}),
     settings: {
       darkMode: Boolean(params.darkMode),
     },
@@ -262,12 +270,21 @@ export async function parseAndValidateSiteBackupJson(
     }
   }
 
+  let validatedActivityLogs: ActivityLogEntry[] | undefined;
+  if (rawData.activityLogs !== undefined) {
+    if (!Array.isArray(rawData.activityLogs)) {
+      return { ok: false, error: 'لیست گزارش تغییرات در فایل پشتیبان نامعتبر است.' };
+    }
+    validatedActivityLogs = rawData.activityLogs.filter(isValidActivityLogEntry);
+  }
+
   const sanitizedData: SiteBackupData = {
     records: rawData.records as ProductionPlanRecord[],
     managementRecords: rawData.managementRecords as PlanningManagementRecord[],
     unitExecutions: sanitizedUnitExecutions,
     completedOrders: rawData.completedOrders as CompletedOrderRecord[],
     members: sanitizePublicMembersForBackup(rawData.members as AuthUser[]),
+    ...(validatedActivityLogs !== undefined ? { activityLogs: validatedActivityLogs } : {}),
     settings: {
       darkMode: isPlainRecord(rawData.settings) ? Boolean(rawData.settings.darkMode) : false,
     },
@@ -444,6 +461,26 @@ export function exportFullSiteExcelReport(payload: SiteBackupPayload): void {
   );
   wsMembers['!views'] = [{ rightToLeft: true }];
   XLSX.utils.book_append_sheet(wb, wsMembers, 'اعضای سامانه');
+
+  // Sheet 5: گزارش تغییرات و فعالیت‌ها (در صورت وجود)
+  if (Array.isArray(payload.data.activityLogs)) {
+    const logRows = payload.data.activityLogs.map((entry, idx) => ({
+      ردیف: idx + 1,
+      'تاریخ و ساعت': entry.timestampFa,
+      'انجام‌دهنده کار': entry.actorName,
+      'نام کاربری': entry.actorUsername,
+      دسته‌بندی: ACTIVITY_CATEGORY_META[entry.category]?.label ?? entry.category,
+      'نوع عملیات': ACTIVITY_ACTION_META[entry.actionType]?.label ?? entry.actionType,
+      'عنوان تغییر': entry.actionTitle,
+      'شناسه مرتبط': entry.entityLabel ?? '-',
+      جزئیات: entry.description,
+    }));
+    const wsLogs = XLSX.utils.json_to_sheet(
+      logRows.length > 0 ? logRows : [{ پیام: 'رویدادی ثبت نشده است' }]
+    );
+    wsLogs['!views'] = [{ rightToLeft: true }];
+    XLSX.utils.book_append_sheet(wb, wsLogs, 'گزارش تغییرات');
+  }
 
   const dateStamp = payload.createdAt.slice(0, 10);
   XLSX.writeFile(wb, `kartonyar-full-report-${dateStamp}.xlsx`);
