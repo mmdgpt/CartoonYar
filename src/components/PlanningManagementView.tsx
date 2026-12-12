@@ -13,6 +13,7 @@ import {
   PackageCheck,
   Save,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   Trash2,
   Truck,
@@ -25,9 +26,9 @@ import type {
   ProductionStatusTone,
 } from '../types/productionPlanning';
 import {
+  ACTIVE_PRODUCTION_STAGES,
   ALL_PRODUCTION_MACHINES,
   MACHINE_GROUPS,
-  PRODUCTION_STAGES,
   filterOrdersForManagement,
   formatNumberFa,
   toPersianDigits,
@@ -69,14 +70,20 @@ const STAGE_UI: Record<
       'border-amber-500 bg-amber-50 text-amber-800 dark:border-amber-400 dark:bg-amber-500/20 dark:text-amber-200',
     Icon: Factory,
   },
-  ارسال: {
+  'تاییدیه بازرگانی': {
     stepNum: '۳',
+    activeClass:
+      'border-teal-500 bg-teal-50 text-teal-800 dark:border-teal-400 dark:bg-teal-500/20 dark:text-teal-200',
+    Icon: ShieldCheck,
+  },
+  ارسال: {
+    stepNum: '۴',
     activeClass:
       'border-indigo-500 bg-indigo-50 text-indigo-800 dark:border-indigo-400 dark:bg-indigo-500/20 dark:text-indigo-200',
     Icon: Truck,
   },
   پایان: {
-    stepNum: '۴',
+    stepNum: '۵',
     activeClass:
       'border-emerald-500 bg-emerald-50 text-emerald-800 dark:border-emerald-400 dark:bg-emerald-500/20 dark:text-emerald-200',
     Icon: PackageCheck,
@@ -508,7 +515,7 @@ export function PlanningManagementView({
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {PRODUCTION_STAGES.map((stage) => {
+              {ACTIVE_PRODUCTION_STAGES.map((stage) => {
                 const isSelected = selectedStage === stage;
                 const ui = STAGE_UI[stage];
                 const StageIcon = ui.Icon;
@@ -543,6 +550,9 @@ export function PlanningManagementView({
                 );
               })}
             </div>
+            <p className="mt-2.5 text-[11px] text-[#64748B] dark:text-slate-400">
+              پایان یافتن سفارش فقط پس از تکمیل تمام فیلدهای اجباری واحد «ارسال» ثبت می‌شود و سفارش به بخش «سفارشات پایان یافته» بازرگانی منتقل خواهد شد.
+            </p>
           </fieldset>
 
           {/* مرحله دوم: لیست ۱۸ گانه چک‌باکس‌های خطوط و دستگاه‌های تولید */}
@@ -553,7 +563,9 @@ export function PlanningManagementView({
                   ۲
                 </span>
                 <SlidersHorizontal className="h-4 w-4 text-[#589BFF]" />
-                <span>مرحله دوم: انتخاب خطوط و دستگاه‌های تولید (۱۸ گانه)</span>
+                <span>
+                  مرحله دوم: انتخاب خطوط و دستگاه‌های تولید (۱۸ گانه) <span className="text-rose-500">*</span>
+                </span>
               </h2>
               <p className="mt-0.5 text-xs text-[#8D9EB5]">
                 حداقل یک ایستگاه یا دستگاه تولید را برای اجرای این سفارش انتخاب کنید.
@@ -756,7 +768,7 @@ export function PlanningManagementView({
                           }}
                           className="h-8 rounded-lg border border-[#E5E7EB] bg-white px-2 text-right text-xs font-bold text-slate-800 focus:border-[#589BFF] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                         >
-                          {PRODUCTION_STAGES.map((stage) => (
+                          {ACTIVE_PRODUCTION_STAGES.map((stage) => (
                             <option key={stage} value={stage}>
                               {stage}
                             </option>

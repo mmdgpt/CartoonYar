@@ -4,6 +4,8 @@ import type {
   ActiveMenuPage,
   AuthUser,
   CartonUnitExecution,
+  CommercialApprovalExecution,
+  CompletedOrderRecord,
   PermissionKey,
   PlanningManagementRecord,
   ProductionPlanDraft,
@@ -11,6 +13,8 @@ import type {
   ProductionStage,
   SheetUnitExecution,
   ShippingUnitExecution,
+  SiteBackupPayload,
+  SiteBackupSnapshot,
   UnitExecutionMap,
 } from './types/productionPlanning';
 import {
@@ -25,12 +29,24 @@ import {
 } from './utils/planningLogic';
 import { SAMPLE_PRODUCTION_ORDER_FILE_NAME } from './utils/pdfExtractor';
 import { extractProductionOrderFromExcelBuffer } from './utils/excelExtractor';
+import {
+  createSiteBackupPayload,
+  estimateJsonByteSize,
+  exportFullSiteExcelReport,
+  triggerJsonBackupDownload,
+  trimSnapshotsList,
+} from './utils/backupUtils';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { ExcelUploadCard } from './components/ExcelUploadCard';
 import { ProductionOrderDetails } from './components/ProductionOrderDetails';
 import { ProductionDecisionForm } from './components/ProductionDecisionForm';
 import { PlannedOrdersTable } from './components/PlannedOrdersTable';
+import {
+  CommercialOrderApprovalView,
+  type CommercialApprovalAction,
+} from './components/CommercialOrderApprovalView';
+import { CompletedOrdersView } from './components/CompletedOrdersView';
 import { PlanningDashboardView } from './components/PlanningDashboardView';
 import { PlanningManagementView } from './components/PlanningManagementView';
 import { SheetMakingManagementView } from './components/SheetMakingManagementView';
@@ -39,6 +55,7 @@ import { ShippingManagementView } from './components/ShippingManagementView';
 import { LoginView } from './components/LoginView';
 import { AdminSetupView } from './components/AdminSetupView';
 import { MemberManagementView } from './components/MemberManagementView';
+import { SystemBackupView } from './components/SystemBackupView';
 import {
   authenticateLocalUser,
   claimLocalInitialAdmin,
@@ -46,12 +63,15 @@ import {
   deleteLocalMember,
   listLocalMembers,
   needsLocalAdminSetup,
+  restoreLocalMemberProfiles,
   updateLocalMember,
 } from './utils/localAuthStore';
 
 const STORAGE_KEY = 'kartonyar_production_order_planning_v1';
 const MANAGEMENT_STORAGE_KEY = 'kartonyar_planning_management_v1';
 const UNIT_EXECUTIONS_STORAGE_KEY = 'kartonyar_unit_executions_v1';
+const COMPLETED_ORDERS_STORAGE_KEY = 'kartonyar_completed_orders_v1';
+const BACKUP_SNAPSHOTS_STORAGE_KEY = 'kartonyar_backup_snapshots_v1';
 
 interface PersistedState {
   records: ProductionPlanRecord[];
@@ -108,10 +128,81 @@ function loadUnitExecutions(): UnitExecutionMap {
   }
 }
 
+function loadCompletedOrders(): CompletedOrderRecord[] {
+  try {
+    const raw = window.localStorage.getItem(COMPLETED_ORDERS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as CompletedOrderRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadBackupSnapshots(): SiteBackupSnapshot[] {
+  try {
+    const raw = window.localStorage.getItem(BACKUP_SNAPSHOTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? trimSnapshotsList(parsed as SiteBackupSnapshot[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function bootstrapWorkflowState() {
+  const persisted = loadPersistedState();
+  const mgmt = loadManagementRecords();
+  const execs = loadUnitExecutions();
+  const existingCompleted = loadCompletedOrders();
+
+  // Migrate any legacy stage === 'پایان' records cleanly into completedOrders and purge from active sections
+  const legacyDone = mgmt.filter((item) => item.stage === 'پایان');
+  if (legacyDone.length === 0) {
+    return {
+      records: persisted.records,
+      darkMode: persisted.darkMode,
+      managementRecords: mgmt,
+      unitExecutions: execs,
+      completedOrders: existingCompleted,
+    };
+  }
+
+  const migratedIds = new Set(legacyDone.map((item) => item.orderId));
+  const existingCompletedOrderIds = new Set(existingCompleted.map((c) => c.order.id));
+  const newlyArchived: CompletedOrderRecord[] = [];
+
+  for (const item of legacyDone) {
+    if (existingCompletedOrderIds.has(item.orderId)) continue;
+    const linkedOrder =
+      persisted.records.find((r) => r.id === item.orderId) ?? item.orderSnapshot;
+    newlyArchived.push({
+      id: `done-${item.orderId}`,
+      order: linkedOrder,
+      managementRecord: { ...item, stage: 'پایان' },
+      unitExecution: execs[item.orderId] ?? {},
+      completedAt: item.updatedAt || 'بایگانی‌شده',
+    });
+  }
+
+  const nextExecs: UnitExecutionMap = {};
+  for (const [key, val] of Object.entries(execs)) {
+    if (!migratedIds.has(key)) {
+      nextExecs[key] = val;
+    }
+  }
+
+  return {
+    records: persisted.records.filter((r) => !migratedIds.has(r.id)),
+    darkMode: persisted.darkMode,
+    managementRecords: mgmt.filter((m) => m.stage !== 'پایان'),
+    unitExecutions: nextExecs,
+    completedOrders: [...newlyArchived, ...existingCompleted],
+  };
+}
+
 export default function App() {
-  const initial = React.useMemo(() => loadPersistedState(), []);
-  const initialManagement = React.useMemo(() => loadManagementRecords(), []);
-  const initialUnitExecutions = React.useMemo(() => loadUnitExecutions(), []);
+  const initialState = React.useMemo(() => bootstrapWorkflowState(), []);
 
   // Auth session held strictly in JS/React memory (never persisted to localStorage)
   const [authStatusLoading, setAuthStatusLoading] = React.useState(true);
@@ -126,12 +217,20 @@ export default function App() {
   const [pendingManagementOrderId, setPendingManagementOrderId] = React.useState<string | null>(
     null
   );
-  const [records, setRecords] = React.useState<ProductionPlanRecord[]>(initial.records);
-  const [managementRecords, setManagementRecords] =
-    React.useState<PlanningManagementRecord[]>(initialManagement);
-  const [unitExecutions, setUnitExecutions] =
-    React.useState<UnitExecutionMap>(initialUnitExecutions);
-  const [darkMode, setDarkMode] = React.useState<boolean>(initial.darkMode);
+  const [records, setRecords] = React.useState<ProductionPlanRecord[]>(initialState.records);
+  const [managementRecords, setManagementRecords] = React.useState<PlanningManagementRecord[]>(
+    initialState.managementRecords
+  );
+  const [unitExecutions, setUnitExecutions] = React.useState<UnitExecutionMap>(
+    initialState.unitExecutions
+  );
+  const [completedOrders, setCompletedOrders] = React.useState<CompletedOrderRecord[]>(
+    initialState.completedOrders
+  );
+  const [backupSnapshots, setBackupSnapshots] = React.useState<SiteBackupSnapshot[]>(() =>
+    loadBackupSnapshots()
+  );
+  const [darkMode, setDarkMode] = React.useState<boolean>(initialState.darkMode);
   const [draft, setDraft] = React.useState<ProductionPlanDraft>(() => createEmptyDraft());
   const [editingRecordId, setEditingRecordId] = React.useState<string | null>(null);
   const [validationErrors, setValidationErrors] = React.useState<string[]>([]);
@@ -184,14 +283,15 @@ export default function App() {
   }, [refreshAuthStatus]);
 
   const fetchMembers = React.useCallback(
-    async (token: string) => {
+    async (token: string, useBackupEndpoint = false) => {
       if (authMode === 'local') {
         setMembers(listLocalMembers());
         return;
       }
       setMembersLoading(true);
       try {
-        const res = await fetch('/api/members', {
+        const endpoint = useBackupEndpoint ? '/api/admin/backup/members' : '/api/members';
+        const res = await fetch(endpoint, {
           headers: { Authorization: `Bearer ${token}` },
         });
         if (res.ok) {
@@ -208,8 +308,14 @@ export default function App() {
   );
 
   React.useEffect(() => {
-    if (authToken && currentUser && hasPagePermission(currentUser, 'member_management')) {
-      void fetchMembers(authToken);
+    if (!authToken || !currentUser) {
+      setMembers([]);
+      return;
+    }
+    if (hasPagePermission(currentUser, 'member_management')) {
+      void fetchMembers(authToken, false);
+    } else if (hasPagePermission(currentUser, 'system_backup')) {
+      void fetchMembers(authToken, true);
     } else {
       setMembers([]);
     }
@@ -445,6 +551,22 @@ export default function App() {
       // Ignore storage errors
     }
   }, [unitExecutions]);
+
+  React.useEffect(() => {
+    try {
+      window.localStorage.setItem(COMPLETED_ORDERS_STORAGE_KEY, JSON.stringify(completedOrders));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [completedOrders]);
+
+  React.useEffect(() => {
+    try {
+      window.localStorage.setItem(BACKUP_SNAPSHOTS_STORAGE_KEY, JSON.stringify(backupSnapshots));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [backupSnapshots]);
 
   React.useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -695,7 +817,7 @@ export default function App() {
   const handleSaveCartonExecution = (
     record: PlanningManagementRecord,
     execution: Omit<CartonUnitExecution, 'updatedAt'>,
-    advanceToShipping = false
+    advanceToCommercialApproval = false
   ) => {
     const timestamp = getCurrentTimeFa();
     setUnitExecutions((prev) => ({
@@ -706,7 +828,37 @@ export default function App() {
       },
     }));
 
-    if (advanceToShipping) {
+    if (advanceToCommercialApproval) {
+      setManagementRecords((prev) =>
+        prev.map((item) =>
+          item.id === record.id
+            ? { ...item, stage: 'تاییدیه بازرگانی', updatedAt: timestamp }
+            : item
+        )
+      );
+      showToast(
+        'کارتن‌سازی تکمیل و سفارش جهت چک نهایی و تاییدیه ارسال به «بازرگانی / تاییدیه سفارش» ارسال شد.'
+      );
+    } else {
+      showToast('گزارش واحد کارتن‌سازی ذخیره شد.');
+    }
+  };
+
+  const handleSaveCommercialApproval = (
+    record: PlanningManagementRecord,
+    execution: Omit<CommercialApprovalExecution, 'updatedAt'>,
+    action: CommercialApprovalAction
+  ) => {
+    const timestamp = getCurrentTimeFa();
+    setUnitExecutions((prev) => ({
+      ...prev,
+      [record.orderId]: {
+        ...prev[record.orderId],
+        commercialApproval: { ...execution, updatedAt: timestamp },
+      },
+    }));
+
+    if (action === 'approve_to_shipping') {
       setManagementRecords((prev) =>
         prev.map((item) =>
           item.id === record.id
@@ -714,9 +866,18 @@ export default function App() {
             : item
         )
       );
-      showToast('کارتن‌سازی تکمیل و اطلاعات سفارش به واحد «ارسال» ارسال شد.');
+      showToast('تاییدیه نهایی ارسال صادر شد و سفارش جهت ارسال بار به واحد «ارسال» منتقل گردید.');
+    } else if (action === 'return_to_carton') {
+      setManagementRecords((prev) =>
+        prev.map((item) =>
+          item.id === record.id
+            ? { ...item, stage: 'کارتن سازی', updatedAt: timestamp }
+            : item
+        )
+      );
+      showToast('سفارش جهت بازبینی مجدد به واحد «کارتن سازی» بازگردانده شد.');
     } else {
-      showToast('گزارش واحد کارتن‌سازی ذخیره شد.');
+      showToast('گزارش بررسی نهایی بازرگانی ذخیره شد.');
     }
   };
 
@@ -726,27 +887,224 @@ export default function App() {
     completeOrder = false
   ) => {
     const timestamp = getCurrentTimeFa();
+    const finalShipping: ShippingUnitExecution = {
+      ...execution,
+      status: completeOrder ? 'تحویل مشتری شد' : execution.status,
+      updatedAt: timestamp,
+    };
+
+    if (completeOrder) {
+      const linkedOrder =
+        records.find((item) => item.id === record.orderId) ?? record.orderSnapshot;
+      const existingUnitExec = unitExecutions[record.orderId] ?? {};
+      const archivedRecord: CompletedOrderRecord = {
+        id: `done-${record.orderId}-${Date.now()}`,
+        order: linkedOrder,
+        managementRecord: {
+          ...record,
+          orderSnapshot: linkedOrder,
+          stage: 'پایان',
+          updatedAt: timestamp,
+        },
+        unitExecution: {
+          ...existingUnitExec,
+          shipping: finalShipping,
+        },
+        completedAt: timestamp,
+      };
+
+      setCompletedOrders((prev) => [archivedRecord, ...prev]);
+      setRecords((prev) => prev.filter((item) => item.id !== record.orderId));
+      setManagementRecords((prev) => prev.filter((item) => item.orderId !== record.orderId));
+      setUnitExecutions((prev) => {
+        const next = { ...prev };
+        delete next[record.orderId];
+        return next;
+      });
+
+      if (editingRecordId === record.orderId) {
+        setEditingRecordId(null);
+        setDraft(createEmptyDraft());
+        setExtractionMethodLabel(null);
+      }
+      if (pendingManagementOrderId === record.orderId) {
+        setPendingManagementOrderId(null);
+      }
+
+      showToast(
+        `سفارش ${toPersianDigits(linkedOrder.pdfData.headerSpecs.productCode)} تحویل شد، از بخش‌های اجرایی حذف گردید و در «بازرگانی / سفارشات پایان یافته» بایگانی شد.`
+      );
+      return;
+    }
+
     setUnitExecutions((prev) => ({
       ...prev,
       [record.orderId]: {
         ...prev[record.orderId],
-        shipping: { ...execution, updatedAt: timestamp },
+        shipping: finalShipping,
       },
     }));
-
-    if (completeOrder) {
-      setManagementRecords((prev) =>
-        prev.map((item) =>
-          item.id === record.id
-            ? { ...item, stage: 'پایان', updatedAt: timestamp }
-            : item
-        )
-      );
-      showToast('تحویل سفارش ثبت شد و وضعیت آن به «پایان» تغییر یافت.');
-    } else {
-      showToast('اطلاعات ارسال و بارگیری ذخیره شد.');
-    }
+    showToast('اطلاعات ارسال و بارگیری ذخیره شد.');
   };
+
+  const buildCurrentBackupPayload = async (note?: string): Promise<SiteBackupPayload> => {
+    const activeMembers =
+      authMode === 'local'
+        ? listLocalMembers()
+        : members.length > 0
+          ? members
+          : currentUser
+            ? [currentUser]
+            : [];
+
+    return createSiteBackupPayload({
+      records,
+      managementRecords,
+      unitExecutions,
+      completedOrders,
+      members: activeMembers,
+      darkMode,
+      createdBy: {
+        username: currentUser?.username ?? 'admin',
+        fullName: currentUser?.fullName ?? 'مدیر سامانه',
+      },
+      createdAtFa: getCurrentTimeFa(),
+      note,
+    });
+  };
+
+  const appendSnapshot = (
+    payload: SiteBackupPayload,
+    label: string,
+    isAutoSafety = false
+  ) => {
+    const snap: SiteBackupSnapshot = {
+      id: `snap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      label,
+      isAutoSafety,
+      createdAt: payload.createdAt,
+      createdAtFa: payload.createdAtFa,
+      sizeBytes: estimateJsonByteSize(payload),
+      payload,
+    };
+    setBackupSnapshots((prev) => trimSnapshotsList([snap, ...prev]));
+  };
+
+  const handleDownloadJsonBackup = async (note?: string) => {
+    const payload = await buildCurrentBackupPayload(note);
+    triggerJsonBackupDownload(payload);
+    appendSnapshot(payload, note?.trim() || 'پشتیبان کامل (دانلودشده)');
+    showToast('فایل پشتیبان کامل سایت با موفقیت دانلود و در تاریخچه ثبت شد.');
+  };
+
+  const handleSaveLocalSnapshot = async (label?: string) => {
+    const payload = await buildCurrentBackupPayload(label);
+    appendSnapshot(payload, label?.trim() || 'نقطه بازیابی دستی');
+    showToast('نقطه بازیابی سریع با موفقیت در سامانه ذخیره شد.');
+  };
+
+  const handleExportFullExcel = async () => {
+    const payload = await buildCurrentBackupPayload('خروجی اکسل جامع');
+    exportFullSiteExcelReport(payload);
+    showToast('فایل اکسل جامع تمامی بخش‌های سایت آماده و دانلود شد.');
+  };
+
+  const handleRestoreBackup = async (
+    payload: SiteBackupPayload
+  ): Promise<{ ok: boolean; summary?: string; warning?: string; error?: string }> => {
+    if (!currentUser || !hasPagePermission(currentUser, 'system_backup')) {
+      return { ok: false, error: 'شما مجوز بازیابی اطلاعات سامانه را ندارید.' };
+    }
+
+    // 1. Save automatic safety snapshot before overwriting current state
+    const safetyPayload = await buildCurrentBackupPayload('پشتیبان ایمن پیش از بازیابی');
+    appendSnapshot(safetyPayload, 'پشتیبان ایمن پیش از بازیابی', true);
+
+    // 2. Restore operational site data
+    setRecords(payload.data.records);
+    setManagementRecords(payload.data.managementRecords);
+    setUnitExecutions(payload.data.unitExecutions);
+    setCompletedOrders(payload.data.completedOrders);
+    setDarkMode(payload.data.settings.darkMode);
+    setEditingRecordId(null);
+    setPendingManagementOrderId(null);
+    setDraft(createEmptyDraft());
+    setExtractionMethodLabel(null);
+    setValidationErrors([]);
+
+    // 3. Safely sync existing member profiles/permissions without touching passwords
+    let memberWarning: string | undefined;
+    if (payload.data.members.length > 0) {
+      if (authMode === 'local') {
+        const res = restoreLocalMemberProfiles(payload.data.members, currentUser.role);
+        setMembers(res.members);
+        const updatedMe = res.members.find((m) => m.id === currentUser.id);
+        if (updatedMe) setCurrentUser(updatedMe);
+        if (res.unmatchedUsernames.length > 0) {
+          memberWarning = `توجه: کاربران (${res.unmatchedUsernames.join('، ')}) در سامانه فعلی وجود نداشتند و به دلیل حفظ امنیت رمز عبور، لازم است در بخش «مدیریت اعضا» مجدداً تعریف شوند.`;
+        }
+      } else if (authToken) {
+        try {
+          const res = await fetch('/api/admin/backup/members/restore', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify({ members: payload.data.members }),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as {
+              members?: AuthUser[];
+              unmatchedUsernames?: string[];
+            };
+            if (Array.isArray(data.members)) {
+              setMembers(data.members);
+              const updatedMe = data.members.find((m) => m.id === currentUser.id);
+              if (updatedMe) setCurrentUser(updatedMe);
+            }
+            if (Array.isArray(data.unmatchedUsernames) && data.unmatchedUsernames.length > 0) {
+              memberWarning = `توجه: کاربران (${data.unmatchedUsernames.join('، ')}) در سرور فعلی وجود نداشتند و برای حفظ امنیت رمز عبور، می‌توانید در «مدیریت اعضا» آن‌ها را تعریف کنید.`;
+            }
+          }
+        } catch {
+          memberWarning = 'داده‌های عملیاتی سایت بازیابی شد اما همگام‌سازی سطح دسترسی اعضا با سرور انجام نشد.';
+        }
+      }
+    }
+
+    const summary = `بازیابی با موفقیت انجام شد: ${toPersianDigits(payload.counts.records)} سفارش فعال، ${toPersianDigits(payload.counts.managementRecords)} برنامه‌ریزی و ${toPersianDigits(payload.counts.completedOrders)} سفارش پایان‌یافته بازگردانی شدند.`;
+    showToast('اطلاعات سامانه با موفقیت بازیابی شد.');
+    return { ok: true, summary, warning: memberWarning };
+  };
+
+  const handleDeleteSnapshot = (snapshotId: string) => {
+    setBackupSnapshots((prev) => prev.filter((item) => item.id !== snapshotId));
+    showToast('نقطه بازیابی مورد نظر حذف شد.');
+  };
+
+  const currentBackupCounts = React.useMemo(
+    () => ({
+      records: records.length,
+      managementRecords: managementRecords.length,
+      unitExecutions: Object.keys(unitExecutions).length,
+      completedOrders: completedOrders.length,
+      members: members.length,
+    }),
+    [records.length, managementRecords.length, unitExecutions, completedOrders.length, members.length]
+  );
+
+  const estimatedDataSizeBytes = React.useMemo(
+    () =>
+      estimateJsonByteSize({
+        records,
+        managementRecords,
+        unitExecutions,
+        completedOrders,
+        members,
+      }),
+    [records, managementRecords, unitExecutions, completedOrders, members]
+  );
 
   const sheetCount = React.useMemo(
     () => getRecordsForUnitStage(managementRecords, 'ورق سازی').length,
@@ -754,6 +1112,10 @@ export default function App() {
   );
   const cartonCount = React.useMemo(
     () => getRecordsForUnitStage(managementRecords, 'کارتن سازی').length,
+    [managementRecords]
+  );
+  const approvalCount = React.useMemo(
+    () => getRecordsForUnitStage(managementRecords, 'تاییدیه بازرگانی').length,
     [managementRecords]
   );
   const shippingCount = React.useMemo(
@@ -822,7 +1184,10 @@ export default function App() {
         onSelectPage={handleSelectPageSafe}
         currentUser={currentUser}
         membersCount={members.length}
+        backupCount={backupSnapshots.length}
         plannedCount={records.length}
+        approvalCount={approvalCount}
+        completedCount={completedOrders.length}
         managementCount={managementRecords.length}
         sheetCount={sheetCount}
         cartonCount={cartonCount}
@@ -858,6 +1223,17 @@ export default function App() {
               onCreateMember={handleCreateMember}
               onUpdateMember={handleUpdateMember}
               onDeleteMember={handleDeleteMember}
+            />
+          ) : activePage === 'system_backup' ? (
+            <SystemBackupView
+              currentCounts={currentBackupCounts}
+              estimatedSizeBytes={estimatedDataSizeBytes}
+              snapshots={backupSnapshots}
+              onDownloadJsonBackup={handleDownloadJsonBackup}
+              onSaveLocalSnapshot={handleSaveLocalSnapshot}
+              onExportFullExcel={handleExportFullExcel}
+              onRestoreBackup={handleRestoreBackup}
+              onDeleteSnapshot={handleDeleteSnapshot}
             />
           ) : activePage === 'planning_dashboard' ? (
             <PlanningDashboardView
@@ -904,6 +1280,17 @@ export default function App() {
               onSaveShippingExecution={handleSaveShippingExecution}
               onNavigateToPlanningManagement={() => handleSelectPageSafe('planning_management')}
             />
+          ) : activePage === 'order_approval' ? (
+            <CommercialOrderApprovalView
+              orders={records}
+              managementRecords={managementRecords}
+              unitExecutions={unitExecutions}
+              currentUserFullName={currentUser.fullName}
+              onSaveCommercialApproval={handleSaveCommercialApproval}
+              onNavigateToProductionPlanning={() => handleSelectPageSafe('production_planning')}
+            />
+          ) : activePage === 'completed_orders' ? (
+            <CompletedOrdersView completedOrders={completedOrders} />
           ) : (
             <div className="mx-auto max-w-[1400px] space-y-5">
               {/* Page Heading */}
@@ -946,6 +1333,8 @@ export default function App() {
               {/* Section 3: Saved Planned Orders Table */}
               <PlannedOrdersTable
                 records={records}
+                managementRecords={managementRecords}
+                unitExecutions={unitExecutions}
                 activeRecordId={editingRecordId}
                 onSelectForEdit={handleSelectForEdit}
                 onDeleteRecord={handleDeleteRecord}

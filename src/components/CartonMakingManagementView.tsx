@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  AlertCircle,
   AlertTriangle,
   ArrowLeft,
   Check,
@@ -24,6 +25,7 @@ import {
   getMachinesForUnit,
   getRecordsForUnitStage,
   toPersianDigits,
+  validateCartonExecution,
 } from '../utils/planningLogic';
 import { UnitDualIndicatorRow, UnitReadOnlyField } from './UnitFieldPrimitives';
 
@@ -97,6 +99,7 @@ export function CartonMakingManagementView({
   const [packedPalletCount, setPackedPalletCount] = React.useState('');
   const [supervisorName, setSupervisorName] = React.useState('');
   const [unitNotes, setUnitNotes] = React.useState('');
+  const [validationErrors, setValidationErrors] = React.useState<string[]>([]);
 
   React.useEffect(() => {
     if (!activeEntry) return;
@@ -107,6 +110,7 @@ export function CartonMakingManagementView({
     setPackedPalletCount(saved?.packedPalletCount ?? '');
     setSupervisorName(saved?.supervisorName ?? '');
     setUnitNotes(saved?.unitNotes ?? '');
+    setValidationErrors([]);
   }, [activeEntry, unitExecutions]);
 
   const statusCounts = React.useMemo(() => {
@@ -121,26 +125,37 @@ export function CartonMakingManagementView({
   }, [cartonRecords, unitExecutions]);
 
   const toggleCompletedMachine = (machine: string) => {
+    setValidationErrors([]);
     setCompletedMachines((prev) =>
       prev.includes(machine) ? prev.filter((item) => item !== machine) : [...prev, machine]
     );
   };
 
-  const handleSave = (e: React.FormEvent, advanceToShipping = false) => {
+  const handleSave = (
+    e: React.FormEvent,
+    requiredStations: readonly string[],
+    advanceToShipping = false
+  ) => {
     e.preventDefault();
     if (!activeEntry) return;
-    onSaveCartonExecution(
-      activeEntry.record,
-      {
-        status: advanceToShipping ? 'کارتن‌سازی تکمیل شد' : status,
-        completedMachines,
-        producedCartonCount: producedCartonCount.trim(),
-        packedPalletCount: packedPalletCount.trim(),
-        supervisorName: supervisorName.trim(),
-        unitNotes: unitNotes.trim(),
-      },
-      advanceToShipping
-    );
+
+    const payload: Omit<CartonUnitExecution, 'updatedAt'> = {
+      status: advanceToShipping ? 'کارتن‌سازی تکمیل شد' : status,
+      completedMachines,
+      producedCartonCount: producedCartonCount.trim(),
+      packedPalletCount: packedPalletCount.trim(),
+      supervisorName: supervisorName.trim(),
+      unitNotes: unitNotes.trim(),
+    };
+
+    const errors = validateCartonExecution(payload, requiredStations, advanceToShipping);
+    if (errors.length > 0) {
+      setValidationErrors(errors);
+      return;
+    }
+
+    setValidationErrors([]);
+    onSaveCartonExecution(activeEntry.record, payload, advanceToShipping);
   };
 
   return (
@@ -509,7 +524,8 @@ export function CartonMakingManagementView({
 
             {/* پنل مدیریت اجرای کارتن‌سازی */}
             <form
-              onSubmit={(e) => handleSave(e, false)}
+              onSubmit={(e) => handleSave(e, stationChecklist, false)}
+              noValidate
               aria-label="پنل مدیریت اجرای کارتن سازی"
               className="rounded-xl border border-[#EEEEEE] bg-white p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:border-slate-800 dark:bg-[#162033]"
             >
@@ -525,11 +541,28 @@ export function CartonMakingManagementView({
                 )}
               </div>
 
+              {validationErrors.length > 0 && (
+                <div
+                  role="alert"
+                  className="mb-4 rounded-lg border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-200"
+                >
+                  <div className="flex items-center gap-2 font-bold">
+                    <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                    <span>تکمیل تمامی مراحل و فیلدهای اجباری زیر برای تایید الزامی است:</span>
+                  </div>
+                  <ul className="mt-2 list-disc space-y-1 pr-5">
+                    {validationErrors.map((err, idx) => (
+                      <li key={idx}>{err}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
               {/* چک‌لیست تعاملی دستگاه‌های تخصیص‌داده‌شده */}
               <div className="mb-5 rounded-xl border border-[#F0F4F8] bg-[#FAFCFF] p-4 dark:border-slate-800 dark:bg-slate-900/40">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                    ایستگاه‌های تخصیص‌داده‌شده توسط برنامه‌ریزی (ایستگاه‌های انجام‌شده را تیک بزنید):
+                    ایستگاه‌های تخصیص‌داده‌شده توسط برنامه‌ریزی (ایستگاه‌های انجام‌شده را تیک بزنید) <span className="text-rose-500">*</span>
                   </span>
                   <span className="text-xs font-bold text-[#1D4ED8] tabular-nums dark:text-[#93C5FD]">
                     {formatNumberFa(
@@ -569,13 +602,16 @@ export function CartonMakingManagementView({
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="carton-work-status" className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                    وضعیت واحد کارتن‌سازی
+                    وضعیت واحد کارتن‌سازی <span className="text-rose-500">*</span>
                   </label>
                   <select
                     id="carton-work-status"
                     dir="rtl"
                     value={status}
-                    onChange={(e) => setStatus(e.target.value as CartonWorkStatus)}
+                    onChange={(e) => {
+                      setStatus(e.target.value as CartonWorkStatus);
+                      setValidationErrors([]);
+                    }}
                     className="h-10 rounded-lg border border-[#E5E7EB] bg-white px-3 text-xs font-bold text-slate-800 focus:border-[#589BFF] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                   >
                     {CARTON_WORK_STATUSES.map((st) => (
@@ -588,13 +624,17 @@ export function CartonMakingManagementView({
 
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="carton-produced-qty" className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                    تعداد کارتن تولیدشده
+                    تعداد کارتن تولیدشده <span className="text-rose-500">*</span>
                   </label>
                   <input
                     id="carton-produced-qty"
                     type="text"
+                    required
                     value={producedCartonCount}
-                    onChange={(e) => setProducedCartonCount(e.target.value)}
+                    onChange={(e) => {
+                      setProducedCartonCount(e.target.value);
+                      setValidationErrors([]);
+                    }}
                     placeholder={`تیراژ هدف: ${toPersianDigits(h.requestedQty)}`}
                     className="h-10 rounded-lg border border-[#E5E7EB] bg-white px-3 text-xs text-slate-800 focus:border-[#589BFF] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                   />
@@ -602,13 +642,17 @@ export function CartonMakingManagementView({
 
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="carton-packed-qty" className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                    تعداد بسته / پالت آماده
+                    تعداد بسته / پالت آماده <span className="text-rose-500">*</span>
                   </label>
                   <input
                     id="carton-packed-qty"
                     type="text"
+                    required
                     value={packedPalletCount}
-                    onChange={(e) => setPackedPalletCount(e.target.value)}
+                    onChange={(e) => {
+                      setPackedPalletCount(e.target.value);
+                      setValidationErrors([]);
+                    }}
                     placeholder="مثلاً ۱۲۰ بسته / ۶ پالت"
                     className="h-10 rounded-lg border border-[#E5E7EB] bg-white px-3 text-xs text-slate-800 focus:border-[#589BFF] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                   />
@@ -616,13 +660,17 @@ export function CartonMakingManagementView({
 
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="carton-supervisor" className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                    سرپرست / مسئول خط تبدیل
+                    سرپرست / مسئول خط تبدیل <span className="text-rose-500">*</span>
                   </label>
                   <input
                     id="carton-supervisor"
                     type="text"
+                    required
                     value={supervisorName}
-                    onChange={(e) => setSupervisorName(e.target.value)}
+                    onChange={(e) => {
+                      setSupervisorName(e.target.value);
+                      setValidationErrors([]);
+                    }}
                     placeholder="نام سرپرست یا اپراتور..."
                     className="h-10 rounded-lg border border-[#E5E7EB] bg-white px-3 text-xs text-slate-800 focus:border-[#589BFF] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                   />
@@ -631,34 +679,43 @@ export function CartonMakingManagementView({
 
               <div className="mt-4 flex flex-col gap-1.5">
                 <label htmlFor="carton-unit-notes" className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                  توضیحات واحد کارتن‌سازی
+                  توضیحات واحد کارتن‌سازی <span className="text-rose-500">*</span>
                 </label>
                 <textarea
                   id="carton-unit-notes"
                   rows={2}
+                  required
                   value={unitNotes}
-                  onChange={(e) => setUnitNotes(e.target.value)}
+                  onChange={(e) => {
+                    setUnitNotes(e.target.value);
+                    setValidationErrors([]);
+                  }}
                   placeholder="گزارش چاپ، کیفیت دایکات، چسب/منگنه و آمادگی تحویل به واحد ارسال..."
                   className="w-full rounded-lg border border-[#E5E7EB] bg-white p-2.5 text-xs text-slate-800 focus:border-[#589BFF] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                 />
               </div>
 
-              <div className="mt-5 flex flex-wrap items-center justify-end gap-2.5 border-t border-[#F3F3F3] pt-4 dark:border-slate-800">
-                <button
-                  type="submit"
-                  className="inline-flex h-10 items-center gap-2 rounded-lg border border-[#589BFF] bg-[#EEF5FF] px-4 text-xs font-bold text-[#1D4ED8] hover:bg-[#589BFF] hover:text-white transition-colors dark:bg-[#589BFF]/15 dark:text-[#93C5FD]"
-                >
-                  <Save className="h-4 w-4" />
-                  <span>ذخیره گزارش کارتن‌سازی</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => handleSave(e, true)}
-                  className="inline-flex h-10 items-center gap-2 rounded-lg bg-emerald-600 px-5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 transition-colors"
-                >
-                  <span>تکمیل و ارسال به واحد ارسال</span>
-                  <ArrowLeft className="h-4 w-4" />
-                </button>
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-2.5 border-t border-[#F3F3F3] pt-4 dark:border-slate-800">
+                <p className="text-xs text-[#8D9EB5]">
+                  تمامی فیلدها اجباری هستند و برای ارسال به «بازرگانی / تاییدیه سفارش»، تیک خوردن تمام ایستگاه‌های تبدیل الزامی است.
+                </p>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="submit"
+                    className="inline-flex h-10 items-center gap-2 rounded-lg border border-[#589BFF] bg-[#EEF5FF] px-4 text-xs font-bold text-[#1D4ED8] hover:bg-[#589BFF] hover:text-white transition-colors dark:bg-[#589BFF]/15 dark:text-[#93C5FD]"
+                  >
+                    <Save className="h-4 w-4" />
+                    <span>ذخیره گزارش کارتن‌سازی</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => handleSave(e, stationChecklist, true)}
+                    className="inline-flex h-10 items-center gap-2 rounded-lg bg-emerald-600 px-5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 transition-colors"
+                  >
+                    <span>تکمیل و ارسال به تاییدیه بازرگانی</span>
+                    <ArrowLeft className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
             </form>
           </div>

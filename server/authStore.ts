@@ -4,7 +4,10 @@ import path from 'node:path';
 
 export const ALL_PERMISSION_KEYS = [
   'member_management',
+  'system_backup',
   'production_planning',
+  'order_approval',
+  'completed_orders',
   'planning_dashboard',
   'planning_management',
   'sheet_management',
@@ -501,10 +504,13 @@ export class AuthStore {
     let nextPermissions =
       input.permissions !== undefined ? sanitizePermissions(input.permissions) : current.permissions;
 
-    // Ensure primary admin always keeps member_management access & remains active
+    // Ensure primary admin always keeps member_management & system_backup access & remains active
     if (current.role === 'admin') {
       if (!nextPermissions.includes('member_management')) {
         nextPermissions = ['member_management', ...nextPermissions];
+      }
+      if (!nextPermissions.includes('system_backup')) {
+        nextPermissions = [...nextPermissions, 'system_backup'];
       }
     } else if (nextPermissions.length === 0) {
       return {
@@ -548,5 +554,91 @@ export class AuthStore {
     this.members = this.members.filter((m) => m.id !== memberId);
     this.persist();
     return { ok: true };
+  }
+
+  public restoreMemberProfiles(
+    incomingProfiles: unknown,
+    actingUserRole: 'admin' | 'member'
+  ):
+    | {
+        ok: true;
+        updatedCount: number;
+        unmatchedUsernames: string[];
+        members: PublicMemberRecord[];
+      }
+    | { ok: false; status: number; error: string } {
+    if (!Array.isArray(incomingProfiles) || incomingProfiles.length > 500) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'فهرست اعضای فایل پشتیبان معتبر نیست.',
+      };
+    }
+
+    let updatedCount = 0;
+    const unmatchedUsernames: string[] = [];
+    const now = new Date().toISOString();
+
+    for (const raw of incomingProfiles) {
+      if (!raw || typeof raw !== 'object') continue;
+      const entry = raw as Record<string, unknown>;
+      const rawUsername = typeof entry.username === 'string' ? normalizeUsername(entry.username) : '';
+      const rawId = typeof entry.id === 'string' ? entry.id.trim() : '';
+      if (!rawUsername || !isValidUsername(rawUsername)) continue;
+
+      const idx = this.members.findIndex(
+        (m) => (rawId && m.id === rawId) || m.username === rawUsername
+      );
+      if (idx === -1) {
+        if (entry.role !== 'admin') {
+          unmatchedUsernames.push(rawUsername);
+        }
+        continue;
+      }
+
+      const current = this.members[idx];
+      if (current.role === 'admin' && actingUserRole !== 'admin') {
+        continue;
+      }
+
+      const nextFullName =
+        typeof entry.fullName === 'string' && entry.fullName.trim().length > 0
+          ? entry.fullName.trim().slice(0, 80)
+          : current.fullName;
+
+      let nextPermissions = sanitizePermissions(entry.permissions);
+      if (current.role === 'admin') {
+        nextPermissions = [...ALL_PERMISSION_KEYS];
+      } else if (nextPermissions.length === 0) {
+        nextPermissions = current.permissions;
+      }
+
+      const nextIsActive =
+        current.role === 'admin'
+          ? true
+          : typeof entry.isActive === 'boolean'
+            ? entry.isActive
+            : current.isActive;
+
+      this.members[idx] = {
+        ...current,
+        fullName: nextFullName,
+        permissions: nextPermissions,
+        isActive: nextIsActive,
+        updatedAt: now,
+      };
+      updatedCount += 1;
+    }
+
+    if (updatedCount > 0) {
+      this.persist();
+    }
+
+    return {
+      ok: true,
+      updatedCount,
+      unmatchedUsernames,
+      members: this.listMembers(),
+    };
   }
 }

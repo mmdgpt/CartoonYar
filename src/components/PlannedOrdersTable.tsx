@@ -1,21 +1,28 @@
+import React from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   Edit3,
   Trash2,
   XCircle,
 } from 'lucide-react';
 import type {
+  PlanningManagementRecord,
   ProductionPlanRecord,
   ProductionStatusTone,
+  UnitExecutionMap,
 } from '../types/productionPlanning';
 import {
   formatNumberFa,
+  getOrderWorkflowSummary,
   toPersianDigits,
 } from '../utils/planningLogic';
 
 interface PlannedOrdersTableProps {
   records: ProductionPlanRecord[];
+  managementRecords: PlanningManagementRecord[];
+  unitExecutions: UnitExecutionMap;
   activeRecordId: string | null;
   onSelectForEdit: (record: ProductionPlanRecord) => void;
   onDeleteRecord: (recordId: string) => void;
@@ -49,8 +56,33 @@ const TONE_BADGE_MAP: Record<
   },
 };
 
+const WORKFLOW_STEPS = [
+  { step: 0, label: 'برنامه‌ریزی' },
+  { step: 1, label: 'ورق سازی' },
+  { step: 2, label: 'کارتن سازی' },
+  { step: 3, label: 'تایید بازرگانی' },
+  { step: 4, label: 'ارسال' },
+] as const;
+
+const WORKFLOW_TONE_BADGE = {
+  slate:
+    'border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
+  blue:
+    'border-[#DCEBFF] bg-[#EEF5FF] text-[#1D4ED8] dark:border-[#589BFF]/40 dark:bg-[#589BFF]/20 dark:text-[#93C5FD]',
+  amber:
+    'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200',
+  teal:
+    'border-teal-300 bg-teal-50 text-teal-800 dark:border-teal-500/40 dark:bg-teal-500/15 dark:text-teal-200',
+  indigo:
+    'border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-200',
+  emerald:
+    'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200',
+} as const;
+
 export function PlannedOrdersTable({
   records,
+  managementRecords,
+  unitExecutions,
   activeRecordId,
   onSelectForEdit,
   onDeleteRecord,
@@ -66,7 +98,7 @@ export function PlannedOrdersTable({
             ۳. لیست دستور تولیدهای برنامه‌ریزی‌شده ({formatNumberFa(records.length)})
           </h2>
           <p className="mt-0.5 text-xs text-[#8D9EB5]">
-            تمامی اطلاعات دستور تولید به همراه وضعیت رنگی برنامه‌ریزی (سبز / زرد / قرمز) ذخیره شده است؛ برای مشاهده کامل جزئیات یا ویرایش روی ردیف کلیک کنید.
+            تمامی اطلاعات دستور تولید، وضعیت رنگی امکان تولید و مراحل زنده اجرای سفارش در کارخانه نمایش داده می‌شود؛ برای مشاهده یا ویرایش روی ردیف کلیک کنید.
           </p>
         </div>
       </div>
@@ -77,7 +109,7 @@ export function PlannedOrdersTable({
         </div>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[700px] text-right text-xs">
+          <table className="w-full min-w-[920px] text-right text-xs">
             <thead>
               <tr className="border-b border-[#EEEEEE] text-[#8D9EB5] dark:border-slate-800">
                 <th className="py-2.5 px-2 font-semibold">پیش‌فاکتور / کد</th>
@@ -86,6 +118,7 @@ export function PlannedOrdersTable({
                 <th className="py-2.5 px-2 font-semibold">تاریخ دستور / نیاز</th>
                 <th className="py-2.5 px-2 font-semibold">وضعیت تولید</th>
                 <th className="py-2.5 px-2 font-semibold">جزئیات وضعیت</th>
+                <th className="py-2.5 px-2 font-semibold">مراحل کار سفارش</th>
                 <th className="py-2.5 px-2 font-semibold text-center">عملیات</th>
               </tr>
             </thead>
@@ -97,6 +130,11 @@ export function PlannedOrdersTable({
                 const badge = TONE_BADGE_MAP[record.statusTone];
                 const BadgeIcon = badge.Icon;
                 const isActive = record.id === activeRecordId;
+                const workflow = getOrderWorkflowSummary(
+                  record.id,
+                  managementRecords,
+                  unitExecutions
+                );
 
                 return (
                   <tr
@@ -108,7 +146,7 @@ export function PlannedOrdersTable({
                         : 'hover:bg-[#FAFAFA] dark:hover:bg-slate-800/40'
                     }`}
                   >
-                    <td className="py-2.5 px-2 whitespace-nowrap">
+                    <td className="py-2.5 px-2 whitespace-nowrap align-top">
                       <span className="block font-bold text-[#589BFF] tabular-nums">
                         {toPersianDigits(h.proformaNumber)} ({h.proformaType})
                       </span>
@@ -117,7 +155,7 @@ export function PlannedOrdersTable({
                       </span>
                     </td>
 
-                    <td className="py-2.5 px-2">
+                    <td className="py-2.5 px-2 align-top">
                       <span className="block font-bold text-slate-900 dark:text-white">
                         {h.customerName}
                       </span>
@@ -129,7 +167,7 @@ export function PlannedOrdersTable({
                       </span>
                     </td>
 
-                    <td className="py-2.5 px-2 whitespace-nowrap tabular-nums">
+                    <td className="py-2.5 px-2 whitespace-nowrap align-top tabular-nums">
                       <span className="block font-semibold text-slate-800 dark:text-slate-200">
                         فلوت {s.fluteType} ({toPersianDigits(s.layerCount)})
                       </span>
@@ -138,7 +176,7 @@ export function PlannedOrdersTable({
                       </span>
                     </td>
 
-                    <td className="py-2.5 px-2 whitespace-nowrap tabular-nums">
+                    <td className="py-2.5 px-2 whitespace-nowrap align-top tabular-nums">
                       <span className="block text-[11px] text-[#8D9EB5]">
                         {toPersianDigits(h.orderDate)}
                       </span>
@@ -147,7 +185,7 @@ export function PlannedOrdersTable({
                       </span>
                     </td>
 
-                    <td className="py-2.5 px-2 whitespace-nowrap">
+                    <td className="py-2.5 px-2 whitespace-nowrap align-top">
                       <span
                         data-tone={record.statusTone}
                         className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-bold ${badge.wrapper}`}
@@ -157,7 +195,7 @@ export function PlannedOrdersTable({
                       </span>
                     </td>
 
-                    <td className="py-2.5 px-2">
+                    <td className="py-2.5 px-2 align-top">
                       <span className="block font-bold text-slate-800 dark:text-slate-200">
                         {record.subOption}
                       </span>
@@ -168,7 +206,55 @@ export function PlannedOrdersTable({
                       )}
                     </td>
 
-                    <td className="py-2.5 px-2 text-center whitespace-nowrap">
+                    <td className="py-2.5 px-2 align-top min-w-[230px]">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-1">
+                          {WORKFLOW_STEPS.map((item, idx) => {
+                            const isDone = workflow.stepIndex > item.step;
+                            const isCurrent = workflow.stepIndex === item.step;
+                            return (
+                              <React.Fragment key={item.step}>
+                                <span
+                                  className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap ${
+                                    isDone
+                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30'
+                                      : isCurrent
+                                        ? 'bg-[#589BFF] text-white border border-[#589BFF]'
+                                        : 'bg-slate-50 text-slate-400 border border-slate-200 dark:bg-slate-800/70 dark:text-slate-500 dark:border-slate-700'
+                                  }`}
+                                >
+                                  {isDone && <Check className="h-2.5 w-2.5 shrink-0" />}
+                                  <span>{item.label}</span>
+                                </span>
+                                {idx < WORKFLOW_STEPS.length - 1 && (
+                                  <span
+                                    aria-hidden="true"
+                                    className={`h-[2px] w-2 shrink-0 rounded-full ${
+                                      workflow.stepIndex > item.step
+                                        ? 'bg-emerald-400'
+                                        : 'bg-slate-200 dark:bg-slate-700'
+                                    }`}
+                                  />
+                                )}
+                              </React.Fragment>
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10.5px] font-bold ${WORKFLOW_TONE_BADGE[workflow.tone]}`}
+                          >
+                            {workflow.stageLabel}
+                          </span>
+                          <span className="text-[11px] font-medium text-[#64748B] dark:text-slate-300">
+                            {workflow.unitStatus}
+                          </span>
+                        </div>
+                      </div>
+                    </td>
+
+                    <td className="py-2.5 px-2 text-center whitespace-nowrap align-top">
                       <div className="inline-flex items-center gap-1">
                         <button
                           type="button"

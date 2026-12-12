@@ -313,6 +313,10 @@ async function startServer() {
     return user.role === 'admin' || user.permissions.includes('member_management');
   };
 
+  const canManageBackup = (user: PublicMemberRecord): boolean => {
+    return user.role === 'admin' || user.permissions.includes('system_backup');
+  };
+
   app.get('/api/auth/status', (_req, res) => {
     res.json({
       needsAdminSetup: authStore.needsAdminSetup(),
@@ -483,6 +487,44 @@ async function startServer() {
     }
 
     res.json({ ok: true });
+  });
+
+  app.get('/api/admin/backup/members', (req, res) => {
+    const user = authenticateRequest(req);
+    if (!user) {
+      res.status(401).json({ error: 'لطفاً ابتدا وارد سامانه شوید.' });
+      return;
+    }
+    if (!canManageBackup(user)) {
+      res.status(403).json({ error: 'شما مجوز دسترسی به پشتیبان‌گیری اطلاعات سامانه را ندارید.' });
+      return;
+    }
+    res.json({ members: authStore.listMembers() });
+  });
+
+  app.post('/api/admin/backup/members/restore', (req, res) => {
+    const user = authenticateRequest(req);
+    if (!user) {
+      res.status(401).json({ error: 'لطفاً ابتدا وارد سامانه شوید.' });
+      return;
+    }
+    if (!canManageBackup(user)) {
+      res.status(403).json({ error: 'شما مجوز بازیابی پشتیبان سامانه را ندارید.' });
+      return;
+    }
+
+    const body = req.body as { members?: unknown };
+    const result = authStore.restoreMemberProfiles(body?.members, user.role);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+
+    res.json({
+      updatedCount: result.updatedCount,
+      unmatchedUsernames: result.unmatchedUsernames,
+      members: result.members,
+    });
   });
 
   app.post('/api/extract-production-order-pdf', async (req, res) => {

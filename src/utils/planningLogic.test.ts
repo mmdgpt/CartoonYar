@@ -21,6 +21,7 @@ import {
   getMachinesForUnit,
   getOrderTotalAreaM2,
   getOrderWidthCm,
+  getOrderWorkflowSummary,
   getProductionStatusTone,
   getRecordsForUnitStage,
   getSubOptionsForFeasibility,
@@ -29,8 +30,12 @@ import {
   parseFlexibleJalaliSortKey,
   requiresCoordination,
   sortOrdersByPlanningPriority,
+  validateCartonExecution,
+  validateCommercialApprovalExecution,
   validatePlanningManagementSubmission,
   validatePlanningSubmission,
+  validateSheetExecution,
+  validateShippingExecution,
 } from './planningLogic.ts';
 import {
   AuthStore,
@@ -57,8 +62,16 @@ import {
   deleteLocalMember,
   listLocalMembers,
   needsLocalAdminSetup,
+  restoreLocalMemberProfiles,
   updateLocalMember,
 } from './localAuthStore.ts';
+import {
+  BACKUP_SCHEMA,
+  BACKUP_VERSION,
+  createSiteBackupPayload,
+  formatBytesFa,
+  parseAndValidateSiteBackupJson,
+} from './backupUtils.ts';
 
 describe('Production Order Planning Logic & Exact Excel Coordinate Extraction', () => {
   it('exposes exact 8 options for can_produce and 2 options for cannot_produce', () => {
@@ -71,7 +84,10 @@ describe('Production Order Planning Logic & Exact Excel Coordinate Extraction', 
     assert.deepEqual([...getSubOptionsForFeasibility('can_produce')], [...CAN_PRODUCE_OPTIONS]);
     assert.deepEqual([...CANNOT_PRODUCE_OPTIONS], ['کاغذ', 'مالی']);
     assert.deepEqual([...getSubOptionsForFeasibility('cannot_produce')], ['کاغذ', 'مالی']);
-    assert.deepEqual([...PRODUCTION_STAGES], ['ورق سازی', 'کارتن سازی', 'ارسال', 'پایان']);
+    assert.deepEqual(
+      [...PRODUCTION_STAGES],
+      ['ورق سازی', 'کارتن سازی', 'تاییدیه بازرگانی', 'ارسال', 'پایان']
+    );
   });
 
   it('computes green/amber/red status tones and coordination warning flags accurately', () => {
@@ -90,12 +106,12 @@ describe('Production Order Planning Logic & Exact Excel Coordinate Extraction', 
     assert.equal(requiresCoordination('cannot_produce', 'کاغذ'), false);
   });
 
-  it('validates all required planning fields while keeping coordinationNotes optional', () => {
+  it('validates all required planning fields including mandatory coordinationNotes for amber options', () => {
     const empty = createEmptyDraft();
     const emptyErrors = validatePlanningSubmission(empty);
     assert.equal(emptyErrors.length, 3);
 
-    const invalidDate = validatePlanningSubmission({
+    const invalidDateAndMissingNotes = validatePlanningSubmission({
       sourceFileName: 'order.xlsx',
       pdfData: SAMPLE_PRODUCTION_ORDER_DATA,
       customerRequiredDate: '1405/13/99',
@@ -103,17 +119,37 @@ describe('Production Order Planning Logic & Exact Excel Coordinate Extraction', 
       subOption: 'کلیشه و قالب',
       coordinationNotes: '',
     });
-    assert.equal(invalidDate.length, 1);
+    assert.equal(invalidDateAndMissingNotes.length, 2);
 
-    const validAmberWithoutNotes = validatePlanningSubmission({
+    const amberWithoutNotes = validatePlanningSubmission({
       sourceFileName: 'order.xlsx',
       pdfData: SAMPLE_PRODUCTION_ORDER_DATA,
       customerRequiredDate: '۱۴۰۵/۰۹/۲۸',
       feasibility: 'can_produce',
       subOption: 'کلیشه و قالب',
+      coordinationNotes: '   ',
+    });
+    assert.equal(amberWithoutNotes.length, 1);
+
+    const validAmberWithNotes = validatePlanningSubmission({
+      sourceFileName: 'order.xlsx',
+      pdfData: SAMPLE_PRODUCTION_ORDER_DATA,
+      customerRequiredDate: '۱۴۰۵/۰۹/۲۸',
+      feasibility: 'can_produce',
+      subOption: 'کلیشه و قالب',
+      coordinationNotes: 'هماهنگی ساخت کلیشه با واحد طراحی انجام شود',
+    });
+    assert.deepEqual(validAmberWithNotes, []);
+
+    const validGreenWithoutNotes = validatePlanningSubmission({
+      sourceFileName: 'order.xlsx',
+      pdfData: SAMPLE_PRODUCTION_ORDER_DATA,
+      customerRequiredDate: '۱۴۰۵/۰۹/۲۸',
+      feasibility: 'can_produce',
+      subOption: 'در صف تولید',
       coordinationNotes: '',
     });
-    assert.deepEqual(validAmberWithoutNotes, []);
+    assert.deepEqual(validGreenWithoutNotes, []);
 
     const mismatchErrors = validatePlanningSubmission({
       sourceFileName: 'order.xlsx',
@@ -420,7 +456,7 @@ describe('Production Order Planning Logic & Exact Excel Coordinate Extraction', 
   });
 
   it('handles first-run admin setup, member RBAC permissions, token revocation, and permission helpers securely', () => {
-    assert.equal(PERMISSION_OPTIONS.length, 7);
+    assert.equal(PERMISSION_OPTIONS.length, 10);
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kartonyar-auth-test-'));
     try {
       const store = new AuthStore(tmpDir);
@@ -665,5 +701,398 @@ describe('Production Order Planning Logic & Exact Excel Coordinate Extraction', 
       sortOrdersByPlanningPriority(orders, 'total_area').map((o) => o.id),
       ['C', 'A', 'B']
     );
+  });
+
+  it('enforces mandatory fields for sheet, carton, and shipping units and computes live workflow summary', () => {
+    // Planning management cannot skip straight to پایان without shipping
+    assert.equal(
+      validatePlanningManagementSubmission('o1', 'پایان', ['ورق سازی']).length,
+      1
+    );
+
+    // Sheet execution requires all fields
+    const emptySheetErrors = validateSheetExecution({
+      status: 'در حال ورق‌سازی',
+      producedSheetCount: '',
+      wasteSheetCount: '',
+      operatorName: '',
+      unitNotes: '',
+    });
+    assert.equal(emptySheetErrors.length, 4);
+
+    assert.deepEqual(
+      validateSheetExecution({
+        status: 'تولید ورق تکمیل شد',
+        producedSheetCount: '۴۲۰۰',
+        wasteSheetCount: '۰',
+        operatorName: 'شیفت صبح - رضایی',
+        unitNotes: 'کیفیت ورق تایید شد',
+      }),
+      []
+    );
+
+    // Carton execution requires all fields + at least 1 station on save, ALL stations on advance
+    const partialCarton = {
+      status: 'در حال چاپ و تبدیل' as const,
+      completedMachines: ['فلکسو 4 رنگ'],
+      producedCartonCount: '4100',
+      packedPalletCount: '8 پالت',
+      supervisorName: 'مهندس کریمی',
+      unitNotes: 'چاپ انجام شد',
+    };
+    const requiredStations = ['فلکسو 4 رنگ', 'دایکات فکی', 'بسته بندی'];
+    assert.deepEqual(validateCartonExecution(partialCarton, requiredStations, false), []);
+    assert.equal(validateCartonExecution(partialCarton, requiredStations, true).length, 1);
+    assert.deepEqual(
+      validateCartonExecution(
+        { ...partialCarton, completedMachines: requiredStations },
+        requiredStations,
+        true
+      ),
+      []
+    );
+
+    // Shipping execution requires all 7 fields including valid Jalali dispatchDate
+    const emptyShipErrors = validateShippingExecution({
+      status: 'آماده بارگیری',
+      driverName: '',
+      vehiclePlate: '',
+      waybillNumber: '',
+      dispatchDate: '',
+      shippedQty: '',
+      unitNotes: '',
+    });
+    assert.equal(emptyShipErrors.length, 6);
+
+    assert.deepEqual(
+      validateShippingExecution({
+        status: 'تحویل مشتری شد',
+        driverName: 'حسین محمدی',
+        vehiclePlate: '۱۲ ع ۳۴۵ ایران ۶۶',
+        waybillNumber: 'WB-9041',
+        dispatchDate: '۱۴۰۵/۰۹/۲۵',
+        shippedQty: '۴۱۰۰',
+        unitNotes: 'با رسید کامل تحویل انبار مشتری شد',
+      }),
+      []
+    );
+
+    // Live workflow summary for PlannedOrdersTable
+    const mockOrder = {
+      id: 'ord-1',
+      sourceFileName: 'sample.xlsx',
+      extractedAt: '۱۴۰۵/۰۹/۱۵',
+      pdfData: SAMPLE_PRODUCTION_ORDER_DATA,
+      customerRequiredDate: '۱۴۰۵/۰۹/۲۵',
+      feasibility: 'can_produce' as const,
+      subOption: 'در صف تولید',
+      statusTone: 'green' as const,
+      coordinationNotes: '',
+      updatedAt: '۱۴۰۵/۰۹/۱۵',
+    };
+    assert.equal(getOrderWorkflowSummary('ord-1', [], {}).stepIndex, 0);
+
+    const mgmtCarton = [
+      {
+        id: 'm-1',
+        orderId: 'ord-1',
+        orderSnapshot: mockOrder,
+        stage: 'کارتن سازی' as const,
+        selectedMachines: ['ورق سازی', 'فلکسو 4 رنگ', 'دایکات فکی'],
+        updatedAt: '۱۴۰۵/۰۹/۱۵',
+      },
+    ];
+    const summary = getOrderWorkflowSummary('ord-1', mgmtCarton, {
+      'ord-1': {
+        carton: {
+          status: 'در حال چاپ و تبدیل',
+          completedMachines: ['فلکسو 4 رنگ'],
+          producedCartonCount: '1000',
+          packedPalletCount: '2',
+          supervisorName: 'علی',
+          unitNotes: 'در حال اجرا',
+          updatedAt: '۱۴۰۵/۰۹/۱۵',
+        },
+      },
+    });
+    assert.equal(summary.stepIndex, 2);
+    assert.equal(summary.stageLabel, 'کارتن سازی');
+    assert.equal(summary.unitStatus.includes('۱ از ۲ ایستگاه'), true);
+
+    // Commercial pre-shipping approval mandatory checks & workflow step
+    const incompleteApprovalErrors = validateCommercialApprovalExecution(
+      {
+        status: 'تایید نهایی و مجاز به ارسال',
+        checkedQuantityAndQuality: true,
+        checkedFinancialSettlement: false,
+        checkedShippingDetails: false,
+        approverName: '',
+        approvalDate: '',
+        approvalNotes: '',
+      },
+      'approve_to_shipping'
+    );
+    assert.equal(incompleteApprovalErrors.length, 5);
+
+    assert.deepEqual(
+      validateCommercialApprovalExecution(
+        {
+          status: 'تایید نهایی و مجاز به ارسال',
+          checkedQuantityAndQuality: true,
+          checkedFinancialSettlement: true,
+          checkedShippingDetails: true,
+          approverName: 'مهندس حسینی',
+          approvalDate: '۱۴۰۵/۰۹/۲۴',
+          approvalNotes: 'تسویه کامل انجام شد؛ مجاز به بارگیری و ارسال است.',
+        },
+        'approve_to_shipping'
+      ),
+      []
+    );
+
+    const approvalSummary = getOrderWorkflowSummary(
+      'ord-1',
+      [{ ...mgmtCarton[0], stage: 'تاییدیه بازرگانی' as const }],
+      {}
+    );
+    assert.equal(approvalSummary.stepIndex, 3);
+    assert.equal(approvalSummary.stageLabel, 'تاییدیه بازرگانی');
+    assert.equal(approvalSummary.tone, 'teal');
+
+    const shippingSummary = getOrderWorkflowSummary(
+      'ord-1',
+      [{ ...mgmtCarton[0], stage: 'ارسال' as const }],
+      {}
+    );
+    assert.equal(shippingSummary.stepIndex, 4);
+    assert.equal(shippingSummary.stageLabel, 'ارسال');
+  });
+
+  it('creates signed site backups, verifies SHA-256 checksums, blocks tampering/prototype pollution, and restores member profiles safely', async () => {
+    assert.equal(formatBytesFa(0), '۰ بایت');
+    assert.equal(formatBytesFa(2048).includes('کیلوبایت'), true);
+
+    const sampleOrder = {
+      id: 'ord-bak-1',
+      sourceFileName: 'order-1.xlsx',
+      extractedAt: '۱۴۰۵/۰۹/۱۸ - ۱۱:۰۰',
+      pdfData: SAMPLE_PRODUCTION_ORDER_DATA,
+      customerRequiredDate: '۱۴۰۵/۰۹/۲۸',
+      feasibility: 'can_produce' as const,
+      subOption: 'در صف تولید',
+      statusTone: 'green' as const,
+      coordinationNotes: '',
+      updatedAt: '۱۴۰۵/۰۹/۱۸ - ۱۱:۰۰',
+    };
+
+    const sampleMgmt = {
+      id: 'mgmt-bak-1',
+      orderId: 'ord-bak-1',
+      orderSnapshot: sampleOrder,
+      stage: 'ورق سازی' as const,
+      selectedMachines: ['ورق سازی', 'برش'],
+      updatedAt: '۱۴۰۵/۰۹/۱۸ - ۱۱:۰۵',
+    };
+
+    const unsafeMember = {
+      id: 'u-1',
+      username: 'operator1',
+      fullName: 'اپراتور تولید',
+      role: 'member' as const,
+      permissions: ['sheet_management' as const],
+      isActive: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      passwordHash: 'should-never-be-exported',
+    };
+
+    const payload = await createSiteBackupPayload({
+      records: [sampleOrder],
+      managementRecords: [sampleMgmt],
+      unitExecutions: {
+        'ord-bak-1': {
+          sheet: {
+            status: 'در حال ورق‌سازی',
+            producedSheetCount: '1200',
+            wasteSheetCount: '10',
+            operatorName: 'احمدی',
+            unitNotes: 'در حال اجرا',
+            updatedAt: '۱۴۰۵/۰۹/۱۸',
+          },
+        },
+      },
+      completedOrders: [],
+      members: [unsafeMember],
+      darkMode: true,
+      createdBy: { username: 'sysadmin', fullName: 'مدیر کل' },
+      createdAtFa: '۱۴۰۵/۰۹/۱۸ - ۱۲:۰۰',
+      note: 'پشتیبان پایان هفته',
+    });
+
+    assert.equal(payload.schema, BACKUP_SCHEMA);
+    assert.equal(payload.version, BACKUP_VERSION);
+    assert.equal(payload.counts.records, 1);
+    assert.equal(payload.counts.managementRecords, 1);
+    assert.equal(payload.counts.members, 1);
+    assert.equal(payload.checksum.length >= 8, true);
+
+    // Ensure passwordHash is strictly stripped from exported JSON
+    const serialized = JSON.stringify(payload);
+    assert.equal(serialized.includes('should-never-be-exported'), false);
+    assert.equal(serialized.includes('passwordHash'), false);
+
+    // Valid round-trip verifies checksum
+    const validParsed = await parseAndValidateSiteBackupJson(serialized);
+    assert.equal(validParsed.ok, true);
+    if (!validParsed.ok) return;
+    assert.equal(validParsed.checksumVerified, true);
+    assert.equal(validParsed.payload.data.records[0]?.id, 'ord-bak-1');
+    assert.equal(validParsed.payload.data.settings.darkMode, true);
+
+    // Tampering with data must fail checksum verification
+    const tampered = JSON.parse(serialized);
+    tampered.data.settings.darkMode = false;
+    const tamperedRes = await parseAndValidateSiteBackupJson(JSON.stringify(tampered));
+    assert.equal(tamperedRes.ok, false);
+
+    // Wrong schema must be rejected
+    const wrongSchemaRes = await parseAndValidateSiteBackupJson(
+      JSON.stringify({ schema: 'other-app', version: 1, data: {} })
+    );
+    assert.equal(wrongSchemaRes.ok, false);
+
+    // Prototype pollution key in unitExecutions must be ignored
+    const pollutedJson = JSON.stringify({
+      ...payload,
+      checksum: '',
+      data: {
+        ...payload.data,
+        unitExecutions: JSON.parse('{"__proto__":{"polluted":true},"ord-bak-1":{}}'),
+      },
+    });
+    const pollutedRes = await parseAndValidateSiteBackupJson(pollutedJson);
+    assert.equal(pollutedRes.ok, true);
+    if (pollutedRes.ok) {
+      assert.equal(Object.prototype.hasOwnProperty.call(pollutedRes.payload.data.unitExecutions, '__proto__'), false);
+    }
+
+    // Server AuthStore.restoreMemberProfiles preserves password hashes & protects primary admin
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kartonyar-backup-test-'));
+    try {
+      const store = new AuthStore(tmpDir);
+      const adminClaim = store.claimInitialAdmin({
+        username: 'boss',
+        password: 'BossPassword123',
+        fullName: 'مدیر اصلی',
+      });
+      assert.equal(adminClaim.ok, true);
+      if (!adminClaim.ok) return;
+
+      const memberCreated = store.createMember({
+        username: 'planner1',
+        password: 'PlannerPassword1',
+        fullName: 'برنامه‌ریز اول',
+        permissions: ['planning_dashboard'],
+        isActive: true,
+      });
+      assert.equal(memberCreated.ok, true);
+      if (!memberCreated.ok) return;
+
+      const restoreRes = store.restoreMemberProfiles(
+        [
+          {
+            username: 'boss',
+            fullName: 'تلاش تغییر مدیر',
+            permissions: ['sheet_management'],
+            isActive: false,
+          },
+          {
+            username: 'planner1',
+            fullName: 'برنامه‌ریز ارشد',
+            permissions: ['planning_dashboard', 'planning_management', 'system_backup'],
+            isActive: true,
+          },
+          {
+            username: 'ghost_user',
+            fullName: 'کاربر حذف‌شده',
+            permissions: ['sheet_management'],
+            isActive: true,
+          },
+        ],
+        'member'
+      );
+
+      assert.equal(restoreRes.ok, true);
+      if (!restoreRes.ok) return;
+      assert.equal(restoreRes.updatedCount, 1);
+      assert.deepEqual(restoreRes.unmatchedUsernames, ['ghost_user']);
+
+      // Password must still work after profile restore
+      const plannerLogin = store.authenticate('planner1', 'PlannerPassword1');
+      assert.equal(plannerLogin.ok, true);
+      if (plannerLogin.ok) {
+        assert.equal(plannerLogin.user.fullName, 'برنامه‌ریز ارشد');
+        assert.equal(plannerLogin.user.permissions.includes('system_backup'), true);
+      }
+
+      // Primary admin was untouched by non-admin actor and still has admin permissions
+      const bossLogin = store.authenticate('boss', 'BossPassword123');
+      assert.equal(bossLogin.ok, true);
+      if (bossLogin.ok) {
+        assert.equal(bossLogin.user.fullName, 'مدیر اصلی');
+        assert.equal(bossLogin.user.isActive, true);
+        assert.equal(bossLogin.user.permissions.includes('system_backup'), true);
+        assert.equal(bossLogin.user.permissions.includes('member_management'), true);
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // Local static-host restoreLocalMemberProfiles also preserves hashes & protects admin
+    const localMap = new Map<string, string>();
+    const memStorage: StorageLike = {
+      getItem: (k) => localMap.get(k) ?? null,
+      setItem: (k, v) => {
+        localMap.set(k, v);
+      },
+    };
+    const localAdmin = await claimLocalInitialAdmin(
+      { fullName: 'مدیر محلی', username: 'localboss', password: 'LocalPassword1' },
+      memStorage
+    );
+    assert.equal(localAdmin.ok, true);
+    await createLocalMember(
+      {
+        fullName: 'کاربر محلی',
+        username: 'localop',
+        password: 'OpPassword123',
+        permissions: ['sheet_management'],
+        isActive: true,
+      },
+      memStorage
+    );
+    const localRestore = restoreLocalMemberProfiles(
+      [
+        {
+          id: 'x',
+          username: 'localop',
+          fullName: 'اپراتور بروزرسانی‌شده',
+          role: 'member',
+          permissions: ['sheet_management', 'carton_management'],
+          isActive: true,
+          createdAt: '',
+          updatedAt: '',
+        },
+      ],
+      'admin',
+      memStorage
+    );
+    assert.equal(localRestore.updatedCount, 1);
+    const opAuth = await authenticateLocalUser('localop', 'OpPassword123', memStorage);
+    assert.equal(opAuth.ok, true);
+    if (opAuth.ok) {
+      assert.equal(opAuth.user.fullName, 'اپراتور بروزرسانی‌شده');
+      assert.deepEqual(opAuth.user.permissions, ['sheet_management', 'carton_management']);
+    }
   });
 });

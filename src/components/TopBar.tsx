@@ -19,9 +19,21 @@ const PAGE_META: Record<
     categoryLabel: 'مدیر سامانه',
     pageLabel: 'مدیریت اعضا',
   },
+  system_backup: {
+    categoryLabel: 'مدیر سامانه',
+    pageLabel: 'پشتیبان‌گیری از اطلاعات',
+  },
   production_planning: {
     categoryLabel: 'بازرگانی',
     pageLabel: 'برنامه ریزی تولید',
+  },
+  order_approval: {
+    categoryLabel: 'بازرگانی',
+    pageLabel: 'تاییدیه سفارش',
+  },
+  completed_orders: {
+    categoryLabel: 'بازرگانی',
+    pageLabel: 'سفارشات پایان یافته',
   },
   planning_dashboard: {
     categoryLabel: 'برنامه ریزی',

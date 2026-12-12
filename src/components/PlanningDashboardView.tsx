@@ -132,6 +132,7 @@ const STAGE_LABEL_CLASS: Record<StageFilterValue, string> = {
   unassigned: 'text-slate-600 dark:text-slate-400',
   'ورق سازی': 'text-[#1D4ED8] dark:text-[#93C5FD]',
   'کارتن سازی': 'text-amber-700 dark:text-amber-300',
+  'تاییدیه بازرگانی': 'text-teal-700 dark:text-teal-300',
   ارسال: 'text-indigo-700 dark:text-indigo-300',
   پایان: 'text-emerald-700 dark:text-emerald-300',
 };
@@ -209,6 +210,7 @@ export function PlanningDashboardView({
       unassigned: { count: 0, totalArea: 0 },
       'ورق سازی': { count: 0, totalArea: 0 },
       'کارتن سازی': { count: 0, totalArea: 0 },
+      'تاییدیه بازرگانی': { count: 0, totalArea: 0 },
       ارسال: { count: 0, totalArea: 0 },
       پایان: { count: 0, totalArea: 0 },
     };
@@ -795,6 +797,7 @@ export function PlanningDashboardView({
                   { key: 'unassigned', label: 'در انتظار تخصیص (برنامه‌ریزی‌نشده)', barClass: 'bg-slate-400' },
                   { key: 'ورق سازی', label: 'ورق سازی', barClass: 'bg-[#589BFF]' },
                   { key: 'کارتن سازی', label: 'کارتن سازی', barClass: 'bg-amber-500' },
+                  { key: 'تاییدیه بازرگانی', label: 'تاییدیه بازرگانی', barClass: 'bg-teal-500' },
                   { key: 'ارسال', label: 'ارسال', barClass: 'bg-indigo-500' },
                   { key: 'پایان', label: 'پایان', barClass: 'bg-emerald-500' },
                 ] as const

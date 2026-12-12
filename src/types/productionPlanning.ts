@@ -91,7 +91,12 @@ export type FeasibilityChoice = 'can_produce' | 'cannot_produce' | '';
 
 export type ProductionStatusTone = 'green' | 'amber' | 'red';
 
-export type ProductionStage = 'ورق سازی' | 'کارتن سازی' | 'ارسال' | 'پایان';
+export type ProductionStage =
+  | 'ورق سازی'
+  | 'کارتن سازی'
+  | 'تاییدیه بازرگانی'
+  | 'ارسال'
+  | 'پایان';
 
 export interface ProductionPlanDraft {
   sourceFileName: string;
@@ -118,7 +123,10 @@ export interface ProductionPlanRecord {
 
 export type ActiveMenuPage =
   | 'member_management'
+  | 'system_backup'
   | 'production_planning'
+  | 'order_approval'
+  | 'completed_orders'
   | 'planning_dashboard'
   | 'planning_management'
   | 'sheet_management'
@@ -207,10 +215,79 @@ export interface ShippingUnitExecution {
   updatedAt: string;
 }
 
+export type CommercialApprovalStatus =
+  | 'در انتظار بررسی نهایی'
+  | 'تایید نهایی و مجاز به ارسال'
+  | 'نیاز به بازبینی تولید';
+
+export interface CommercialApprovalExecution {
+  status: CommercialApprovalStatus;
+  checkedQuantityAndQuality: boolean;
+  checkedFinancialSettlement: boolean;
+  checkedShippingDetails: boolean;
+  approverName: string;
+  approvalDate: string;
+  approvalNotes: string;
+  updatedAt: string;
+}
+
 export interface UnitExecutionRecord {
   sheet?: SheetUnitExecution;
   carton?: CartonUnitExecution;
+  commercialApproval?: CommercialApprovalExecution;
   shipping?: ShippingUnitExecution;
 }
 
 export type UnitExecutionMap = Record<string, UnitExecutionRecord>;
+
+export interface CompletedOrderRecord {
+  id: string;
+  order: ProductionPlanRecord;
+  managementRecord: PlanningManagementRecord;
+  unitExecution: UnitExecutionRecord;
+  completedAt: string;
+}
+
+export interface SiteBackupCounts {
+  records: number;
+  managementRecords: number;
+  unitExecutions: number;
+  completedOrders: number;
+  members: number;
+}
+
+export interface SiteBackupData {
+  records: ProductionPlanRecord[];
+  managementRecords: PlanningManagementRecord[];
+  unitExecutions: UnitExecutionMap;
+  completedOrders: CompletedOrderRecord[];
+  members: AuthUser[];
+  settings: {
+    darkMode: boolean;
+  };
+}
+
+export interface SiteBackupPayload {
+  schema: 'kartonyar-site-backup';
+  version: 1;
+  createdAt: string;
+  createdAtFa: string;
+  createdBy: {
+    username: string;
+    fullName: string;
+  };
+  note?: string;
+  counts: SiteBackupCounts;
+  checksum: string;
+  data: SiteBackupData;
+}
+
+export interface SiteBackupSnapshot {
+  id: string;
+  label: string;
+  isAutoSafety?: boolean;
+  createdAt: string;
+  createdAtFa: string;
+  sizeBytes: number;
+  payload: SiteBackupPayload;
+}

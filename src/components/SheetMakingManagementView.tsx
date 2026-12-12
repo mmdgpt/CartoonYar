@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   Check,
   ClipboardCheck,
@@ -22,6 +23,7 @@ import {
   getMachinesForUnit,
   getRecordsForUnitStage,
   toPersianDigits,
+  validateSheetExecution,
 } from '../utils/planningLogic';
 import { UnitReadOnlyField } from './UnitFieldPrimitives';
 
@@ -94,6 +96,7 @@ export function SheetMakingManagementView({
   const [wasteSheetCount, setWasteSheetCount] = React.useState('');
   const [operatorName, setOperatorName] = React.useState('');
   const [unitNotes, setUnitNotes] = React.useState('');
+  const [validationErrors, setValidationErrors] = React.useState<string[]>([]);
 
   React.useEffect(() => {
     if (!activeEntry) return;
@@ -103,6 +106,7 @@ export function SheetMakingManagementView({
     setWasteSheetCount(saved?.wasteSheetCount ?? '');
     setOperatorName(saved?.operatorName ?? '');
     setUnitNotes(saved?.unitNotes ?? '');
+    setValidationErrors([]);
   }, [activeEntry, unitExecutions]);
 
   const statusCounts = React.useMemo(() => {
@@ -121,17 +125,23 @@ export function SheetMakingManagementView({
   const handleSave = (e: React.FormEvent, advanceToCarton = false) => {
     e.preventDefault();
     if (!activeEntry) return;
-    onSaveSheetExecution(
-      activeEntry.record,
-      {
-        status: advanceToCarton ? 'تولید ورق تکمیل شد' : status,
-        producedSheetCount: producedSheetCount.trim(),
-        wasteSheetCount: wasteSheetCount.trim(),
-        operatorName: operatorName.trim(),
-        unitNotes: unitNotes.trim(),
-      },
-      advanceToCarton
-    );
+
+    const payload: Omit<SheetUnitExecution, 'updatedAt'> = {
+      status: advanceToCarton ? 'تولید ورق تکمیل شد' : status,
+      producedSheetCount: producedSheetCount.trim(),
+      wasteSheetCount: wasteSheetCount.trim(),
+      operatorName: operatorName.trim(),
+      unitNotes: unitNotes.trim(),
+    };
+
+    const errors = validateSheetExecution(payload);
+    if (errors.length > 0) {
+      setValidationErrors(errors);
+      return;
+    }
+
+    setValidationErrors([]);
+    onSaveSheetExecution(activeEntry.record, payload, advanceToCarton);
   };
 
   return (
@@ -441,6 +451,7 @@ export function SheetMakingManagementView({
             {/* پنل مدیریت اجرای واحد ورق‌سازی */}
             <form
               onSubmit={(e) => handleSave(e, false)}
+              noValidate
               aria-label="پنل مدیریت اجرای ورق سازی"
               className="rounded-xl border border-[#EEEEEE] bg-white p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:border-slate-800 dark:bg-[#162033]"
             >
@@ -456,16 +467,36 @@ export function SheetMakingManagementView({
                 )}
               </div>
 
+              {validationErrors.length > 0 && (
+                <div
+                  role="alert"
+                  className="mb-4 rounded-lg border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-200"
+                >
+                  <div className="flex items-center gap-2 font-bold">
+                    <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                    <span>تکمیل تمامی فیلدهای اجباری زیر برای ثبت و تایید الزامی است:</span>
+                  </div>
+                  <ul className="mt-2 list-disc space-y-1 pr-5">
+                    {validationErrors.map((err, idx) => (
+                      <li key={idx}>{err}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="sheet-work-status" className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                    وضعیت خط ورق
+                    وضعیت خط ورق <span className="text-rose-500">*</span>
                   </label>
                   <select
                     id="sheet-work-status"
                     dir="rtl"
                     value={status}
-                    onChange={(e) => setStatus(e.target.value as SheetWorkStatus)}
+                    onChange={(e) => {
+                      setStatus(e.target.value as SheetWorkStatus);
+                      setValidationErrors([]);
+                    }}
                     className="h-10 rounded-lg border border-[#E5E7EB] bg-white px-3 text-xs font-bold text-slate-800 focus:border-[#589BFF] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                   >
                     {SHEET_WORK_STATUSES.map((st) => (
@@ -478,13 +509,17 @@ export function SheetMakingManagementView({
 
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="sheet-produced-qty" className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                    تعداد ورق تولیدشده
+                    تعداد ورق تولیدشده <span className="text-rose-500">*</span>
                   </label>
                   <input
                     id="sheet-produced-qty"
                     type="text"
+                    required
                     value={producedSheetCount}
-                    onChange={(e) => setProducedSheetCount(e.target.value)}
+                    onChange={(e) => {
+                      setProducedSheetCount(e.target.value);
+                      setValidationErrors([]);
+                    }}
                     placeholder={`هدف: ${toPersianDigits(s.sheetCount)}`}
                     className="h-10 rounded-lg border border-[#E5E7EB] bg-white px-3 text-xs text-slate-800 focus:border-[#589BFF] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                   />
@@ -492,27 +527,35 @@ export function SheetMakingManagementView({
 
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="sheet-waste-qty" className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                    تعداد ضایعات ورق
+                    تعداد ضایعات ورق <span className="text-rose-500">*</span>
                   </label>
                   <input
                     id="sheet-waste-qty"
                     type="text"
+                    required
                     value={wasteSheetCount}
-                    onChange={(e) => setWasteSheetCount(e.target.value)}
-                    placeholder="مثلاً ۲۵"
+                    onChange={(e) => {
+                      setWasteSheetCount(e.target.value);
+                      setValidationErrors([]);
+                    }}
+                    placeholder="مثلاً ۰ یا ۲۵"
                     className="h-10 rounded-lg border border-[#E5E7EB] bg-white px-3 text-xs text-slate-800 focus:border-[#589BFF] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                   />
                 </div>
 
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="sheet-operator" className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                    اپراتور / شیفت خط ورق
+                    اپراتور / شیفت خط ورق <span className="text-rose-500">*</span>
                   </label>
                   <input
                     id="sheet-operator"
                     type="text"
+                    required
                     value={operatorName}
-                    onChange={(e) => setOperatorName(e.target.value)}
+                    onChange={(e) => {
+                      setOperatorName(e.target.value);
+                      setValidationErrors([]);
+                    }}
                     placeholder="نام اپراتور یا شیفت..."
                     className="h-10 rounded-lg border border-[#E5E7EB] bg-white px-3 text-xs text-slate-800 focus:border-[#589BFF] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                   />
@@ -521,34 +564,43 @@ export function SheetMakingManagementView({
 
               <div className="mt-4 flex flex-col gap-1.5">
                 <label htmlFor="sheet-unit-notes" className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                  توضیحات واحد ورق‌سازی
+                  توضیحات واحد ورق‌سازی <span className="text-rose-500">*</span>
                 </label>
                 <textarea
                   id="sheet-unit-notes"
                   rows={2}
+                  required
                   value={unitNotes}
-                  onChange={(e) => setUnitNotes(e.target.value)}
+                  onChange={(e) => {
+                    setUnitNotes(e.target.value);
+                    setValidationErrors([]);
+                  }}
                   placeholder="گزارش کیفیت ورق، رطوبت، تعویض رول یا نکات تحویل به واحد کارتن‌سازی..."
                   className="w-full rounded-lg border border-[#E5E7EB] bg-white p-2.5 text-xs text-slate-800 focus:border-[#589BFF] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                 />
               </div>
 
-              <div className="mt-5 flex flex-wrap items-center justify-end gap-2.5 border-t border-[#F3F3F3] pt-4 dark:border-slate-800">
-                <button
-                  type="submit"
-                  className="inline-flex h-10 items-center gap-2 rounded-lg border border-[#589BFF] bg-[#EEF5FF] px-4 text-xs font-bold text-[#1D4ED8] hover:bg-[#589BFF] hover:text-white transition-colors dark:bg-[#589BFF]/15 dark:text-[#93C5FD]"
-                >
-                  <Save className="h-4 w-4" />
-                  <span>ذخیره گزارش ورق‌سازی</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => handleSave(e, true)}
-                  className="inline-flex h-10 items-center gap-2 rounded-lg bg-emerald-600 px-5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 transition-colors"
-                >
-                  <span>تکمیل و ارسال به واحد کارتن سازی</span>
-                  <ArrowLeft className="h-4 w-4" />
-                </button>
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-2.5 border-t border-[#F3F3F3] pt-4 dark:border-slate-800">
+                <p className="text-xs text-[#8D9EB5]">
+                  تمامی فیلدهای بالا برای ثبت گزارش و ارسال سفارش به مرحله «کارتن سازی» اجباری هستند.
+                </p>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="submit"
+                    className="inline-flex h-10 items-center gap-2 rounded-lg border border-[#589BFF] bg-[#EEF5FF] px-4 text-xs font-bold text-[#1D4ED8] hover:bg-[#589BFF] hover:text-white transition-colors dark:bg-[#589BFF]/15 dark:text-[#93C5FD]"
+                  >
+                    <Save className="h-4 w-4" />
+                    <span>ذخیره گزارش ورق‌سازی</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => handleSave(e, true)}
+                    className="inline-flex h-10 items-center gap-2 rounded-lg bg-emerald-600 px-5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 transition-colors"
+                  >
+                    <span>تکمیل و ارسال به واحد کارتن سازی</span>
+                    <ArrowLeft className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
             </form>
           </div>

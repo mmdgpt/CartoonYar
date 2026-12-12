@@ -1,12 +1,15 @@
 import React from 'react';
 import {
+  Archive,
   Briefcase,
   CalendarClock,
   ChevronDown,
   ClipboardCheck,
   ClipboardList,
   Cog,
+  DatabaseBackup,
   Factory,
+  FileCheck2,
   Layers,
   LayoutDashboard,
   PackageCheck,
@@ -27,7 +30,10 @@ interface SidebarProps {
   onSelectPage: (page: ActiveMenuPage) => void;
   currentUser: AuthUser;
   membersCount: number;
+  backupCount: number;
   plannedCount: number;
+  approvalCount: number;
+  completedCount: number;
   managementCount: number;
   sheetCount: number;
   cartonCount: number;
@@ -56,7 +62,10 @@ export function Sidebar({
   onSelectPage,
   currentUser,
   membersCount,
+  backupCount,
   plannedCount,
+  approvalCount,
+  completedCount,
   managementCount,
   sheetCount,
   cartonCount,
@@ -83,6 +92,12 @@ export function Sidebar({
           ItemIcon: Users,
           count: membersCount,
         },
+        {
+          page: 'system_backup',
+          itemLabel: 'پشتیبان‌گیری از اطلاعات',
+          ItemIcon: DatabaseBackup,
+          count: backupCount,
+        },
       ],
     },
     {
@@ -95,6 +110,18 @@ export function Sidebar({
           itemLabel: 'برنامه ریزی تولید',
           ItemIcon: CalendarClock,
           count: plannedCount,
+        },
+        {
+          page: 'order_approval',
+          itemLabel: 'تاییدیه سفارش',
+          ItemIcon: FileCheck2,
+          count: approvalCount,
+        },
+        {
+          page: 'completed_orders',
+          itemLabel: 'سفارشات پایان یافته',
+          ItemIcon: Archive,
+          count: completedCount,
         },
       ],
     },

@@ -1,11 +1,17 @@
 import type {
   ActiveMenuPage,
   AuthUser,
+  CartonUnitExecution,
+  CommercialApprovalExecution,
   FeasibilityChoice,
   PermissionKey,
+  PlanningManagementRecord,
   ProductionPlanDraft,
   ProductionStage,
   ProductionStatusTone,
+  SheetUnitExecution,
+  ShippingUnitExecution,
+  UnitExecutionMap,
 } from '../types/productionPlanning.ts';
 
 export const CAN_PRODUCE_GREEN_OPTIONS = ['در صف تولید', 'تولید'] as const;
@@ -29,8 +35,16 @@ export const CANNOT_PRODUCE_OPTIONS = ['کاغذ', 'مالی'] as const;
 export const PRODUCTION_STAGES: ProductionStage[] = [
   'ورق سازی',
   'کارتن سازی',
+  'تاییدیه بازرگانی',
   'ارسال',
   'پایان',
+];
+
+export const ACTIVE_PRODUCTION_STAGES: Exclude<ProductionStage, 'پایان'>[] = [
+  'ورق سازی',
+  'کارتن سازی',
+  'تاییدیه بازرگانی',
+  'ارسال',
 ];
 
 export const JALALI_MONTH_NAMES = [
@@ -173,6 +187,11 @@ export function validatePlanningSubmission(draft: ProductionPlanDraft): string[]
       );
     } else if (!validSubOptions.includes(draft.subOption)) {
       errors.push('گزینه انتخاب‌شده با وضعیت امکان تولید همخوانی ندارد.');
+    } else if (
+      requiresCoordination(draft.feasibility, draft.subOption) &&
+      !draft.coordinationNotes.trim()
+    ) {
+      errors.push('وارد کردن «توضیحات هماهنگی» برای گزینه‌های نیازمند هماهنگی الزامی است.');
     }
   }
 
@@ -274,8 +293,8 @@ export function validatePlanningManagementSubmission(
   if (!selectedOrderId.trim()) {
     errors.push('انتخاب یکی از سفارش‌های ثبت‌شده در «برنامه ریزی تولید» الزامی است.');
   }
-  if (!PRODUCTION_STAGES.includes(stage as ProductionStage)) {
-    errors.push('انتخاب «موقعیت تولید» (ورق سازی، کارتن سازی، ارسال یا پایان) الزامی است.');
+  if (!ACTIVE_PRODUCTION_STAGES.includes(stage as Exclude<ProductionStage, 'پایان'>)) {
+    errors.push('انتخاب «موقعیت تولید» (ورق سازی، کارتن سازی، تاییدیه بازرگانی یا ارسال) الزامی است.');
   }
   const validSet = new Set(ALL_PRODUCTION_MACHINES);
   const validSelected = selectedMachines.filter((m) => validSet.has(m));
@@ -303,6 +322,12 @@ export const CARTON_WORK_STATUSES = [
   'در انتظار تبدیل',
   'در حال چاپ و تبدیل',
   'کارتن‌سازی تکمیل شد',
+] as const;
+
+export const COMMERCIAL_APPROVAL_STATUSES = [
+  'در انتظار بررسی نهایی',
+  'تایید نهایی و مجاز به ارسال',
+  'نیاز به بازبینی تولید',
 ] as const;
 
 export const SHIPPING_WORK_STATUSES = [
@@ -344,10 +369,28 @@ export const PERMISSION_OPTIONS: readonly PermissionOptionItem[] = [
     description: 'ساخت کاربر، تعیین رمز عبور و مدیریت سطح دسترسی اعضا',
   },
   {
+    key: 'system_backup',
+    category: 'مدیر سامانه',
+    label: 'پشتیبان‌گیری از اطلاعات',
+    description: 'تهیه نسخه پشتیبان کامل (JSON و اکسل)، ثبت نقطه بازیابی و بازیابی اطلاعات سایت',
+  },
+  {
     key: 'production_planning',
     category: 'بازرگانی',
     label: 'برنامه ریزی تولید',
     description: 'آپلود اکسل دستور تولید، تاریخ نیاز مشتری و تعیین امکان تولید',
+  },
+  {
+    key: 'order_approval',
+    category: 'بازرگانی',
+    label: 'تاییدیه سفارش',
+    description: 'بررسی و چک نهایی سفارش پیش از ارسال و صدور تاییدیه ارسال برای واحد ارسال',
+  },
+  {
+    key: 'completed_orders',
+    category: 'بازرگانی',
+    label: 'سفارشات پایان یافته',
+    description: 'مشاهده آرشیو فقط‌نمایشی سفارش‌های تحویل‌شده و پایان‌یافته',
   },
   {
     key: 'planning_dashboard',
@@ -394,7 +437,10 @@ export function getDefaultPermittedPage(user: AuthUser | null): ActiveMenuPage |
   if (user.role === 'admin') return 'member_management';
   const ordered: ActiveMenuPage[] = [
     'member_management',
+    'system_backup',
     'production_planning',
+    'order_approval',
+    'completed_orders',
     'planning_dashboard',
     'planning_management',
     'sheet_management',
@@ -592,4 +638,264 @@ export function sortOrdersByPlanningPriority<
     const areaB = getOrderTotalAreaM2(b) ?? 0;
     return areaB - areaA;
   });
+}
+
+export function validateSheetExecution(
+  execution: Omit<SheetUnitExecution, 'updatedAt'>
+): string[] {
+  const errors: string[] = [];
+
+  if (!(SHEET_WORK_STATUSES as readonly string[]).includes(execution.status)) {
+    errors.push('انتخاب «وضعیت خط ورق» الزامی است.');
+  }
+
+  const produced = parseNumericMetric(execution.producedSheetCount);
+  if (!execution.producedSheetCount.trim()) {
+    errors.push('وارد کردن «تعداد ورق تولیدشده» الزامی است.');
+  } else if (produced === null || produced <= 0) {
+    errors.push('«تعداد ورق تولیدشده» باید عددی معتبر و بزرگ‌تر از صفر باشد.');
+  }
+
+  const waste = parseNumericMetric(execution.wasteSheetCount);
+  if (!execution.wasteSheetCount.trim()) {
+    errors.push('وارد کردن «تعداد ضایعات ورق» الزامی است (در صورت نبود ضایعات عدد ۰ وارد کنید).');
+  } else if (waste === null || waste < 0) {
+    errors.push('«تعداد ضایعات ورق» باید عددی معتبر و نامنفی (۰ یا بیشتر) باشد.');
+  }
+
+  if (!execution.operatorName.trim()) {
+    errors.push('وارد کردن «اپراتور / شیفت خط ورق» الزامی است.');
+  }
+
+  if (!execution.unitNotes.trim()) {
+    errors.push('وارد کردن «توضیحات واحد ورق‌سازی» الزامی است.');
+  }
+
+  return errors;
+}
+
+export function validateCartonExecution(
+  execution: Omit<CartonUnitExecution, 'updatedAt'>,
+  requiredStations: readonly string[],
+  requireAllStationsCompleted: boolean
+): string[] {
+  const errors: string[] = [];
+
+  const completedInList = requiredStations.filter((station) =>
+    execution.completedMachines.includes(station)
+  );
+  if (requiredStations.length > 0) {
+    if (requireAllStationsCompleted && completedInList.length < requiredStations.length) {
+      const remaining = requiredStations.filter(
+        (station) => !execution.completedMachines.includes(station)
+      );
+      errors.push(
+        `برای ارسال به «تاییدیه سفارش (بازرگانی)»، تکمیل تمامی ایستگاه‌های تخصیص‌داده‌شده الزامی است (باقی‌مانده: ${remaining.join('، ')}).`
+      );
+    } else if (!requireAllStationsCompleted && completedInList.length === 0) {
+      errors.push('تیک زدن حداقل یک ایستگاه انجام‌شده از چک‌لیست دستگاه‌ها الزامی است.');
+    }
+  }
+
+  if (!(CARTON_WORK_STATUSES as readonly string[]).includes(execution.status)) {
+    errors.push('انتخاب «وضعیت واحد کارتن‌سازی» الزامی است.');
+  }
+
+  const produced = parseNumericMetric(execution.producedCartonCount);
+  if (!execution.producedCartonCount.trim()) {
+    errors.push('وارد کردن «تعداد کارتن تولیدشده» الزامی است.');
+  } else if (produced === null || produced <= 0) {
+    errors.push('«تعداد کارتن تولیدشده» باید عددی معتبر و بزرگ‌تر از صفر باشد.');
+  }
+
+  if (!execution.packedPalletCount.trim()) {
+    errors.push('وارد کردن «تعداد بسته / پالت آماده» الزامی است.');
+  }
+
+  if (!execution.supervisorName.trim()) {
+    errors.push('وارد کردن «سرپرست / مسئول خط تبدیل» الزامی است.');
+  }
+
+  if (!execution.unitNotes.trim()) {
+    errors.push('وارد کردن «توضیحات واحد کارتن‌سازی» الزامی است.');
+  }
+
+  return errors;
+}
+
+export function validateShippingExecution(
+  execution: Omit<ShippingUnitExecution, 'updatedAt'>
+): string[] {
+  const errors: string[] = [];
+
+  if (!(SHIPPING_WORK_STATUSES as readonly string[]).includes(execution.status)) {
+    errors.push('انتخاب «وضعیت ارسال» الزامی است.');
+  }
+
+  if (!execution.driverName.trim()) {
+    errors.push('وارد کردن «نام راننده / باربری» الزامی است.');
+  }
+
+  if (!execution.vehiclePlate.trim()) {
+    errors.push('وارد کردن «شماره پلاک خودرو» الزامی است.');
+  }
+
+  if (!execution.waybillNumber.trim()) {
+    errors.push('وارد کردن «شماره بارنامه / حواله خروج» الزامی است.');
+  }
+
+  if (!execution.dispatchDate.trim()) {
+    errors.push('انتخاب «تاریخ ارسال (شمسی)» الزامی است.');
+  } else if (!isValidJalaliDateString(execution.dispatchDate)) {
+    errors.push('فرمت «تاریخ ارسال (شمسی)» باید معتبر و به‌صورت ۱۴۰۵/۰۹/۲۵ باشد.');
+  }
+
+  const shipped = parseNumericMetric(execution.shippedQty);
+  if (!execution.shippedQty.trim()) {
+    errors.push('وارد کردن «تعداد ارسال‌شده» الزامی است.');
+  } else if (shipped === null || shipped <= 0) {
+    errors.push('«تعداد ارسال‌شده» باید عددی معتبر و بزرگ‌تر از صفر باشد.');
+  }
+
+  if (!execution.unitNotes.trim()) {
+    errors.push('وارد کردن «توضیحات واحد ارسال» الزامی است.');
+  }
+
+  return errors;
+}
+
+export function validateCommercialApprovalExecution(
+  execution: Omit<CommercialApprovalExecution, 'updatedAt'>,
+  mode: 'save' | 'approve_to_shipping' | 'return_to_carton'
+): string[] {
+  const errors: string[] = [];
+
+  if (!(COMMERCIAL_APPROVAL_STATUSES as readonly string[]).includes(execution.status)) {
+    errors.push('انتخاب «وضعیت بررسی بازرگانی» الزامی است.');
+  }
+
+  if (!execution.approverName.trim()) {
+    errors.push('وارد کردن «نام و نام خانوادگی تاییدکننده (بازرگانی)» الزامی است.');
+  }
+
+  if (!execution.approvalDate.trim()) {
+    errors.push('انتخاب «تاریخ تاییدیه (شمسی)» الزامی است.');
+  } else if (!isValidJalaliDateString(execution.approvalDate)) {
+    errors.push('فرمت «تاریخ تاییدیه (شمسی)» باید معتبر و به‌صورت ۱۴۰۵/۰۹/۲۵ باشد.');
+  }
+
+  if (!execution.approvalNotes.trim()) {
+    errors.push(
+      mode === 'return_to_carton'
+        ? 'وارد کردن علت بازگشت به واحد کارتن‌سازی در «توضیحات چک نهایی» الزامی است.'
+        : 'وارد کردن «توضیحات چک نهایی و دستورالعمل ارسال» الزامی است.'
+    );
+  }
+
+  if (mode === 'approve_to_shipping') {
+    if (!execution.checkedQuantityAndQuality) {
+      errors.push('تایید بند «تطابق تیراژ تولیدشده، بسته‌بندی و کیفیت با پیش‌فاکتور» الزامی است.');
+    }
+    if (!execution.checkedFinancialSettlement) {
+      errors.push('تایید بند «وضعیت مالی و مجوز خروج بار از نظر بازرگانی» الزامی است.');
+    }
+    if (!execution.checkedShippingDetails) {
+      errors.push('تایید بند «صحت آدرس حمل، تلفن رابط و هماهنگی ارسال» الزامی است.');
+    }
+  } else if (
+    mode === 'save' &&
+    !execution.checkedQuantityAndQuality &&
+    !execution.checkedFinancialSettlement &&
+    !execution.checkedShippingDetails
+  ) {
+    errors.push('حداقل یک مورد از چک‌لیست کنترل نهایی بازرگانی باید بررسی و تیک زده شود.');
+  }
+
+  return errors;
+}
+
+export interface OrderWorkflowSummary {
+  stepIndex: 0 | 1 | 2 | 3 | 4 | 5;
+  stageLabel: string;
+  unitStatus: string;
+  machineCount: number;
+  tone: 'slate' | 'blue' | 'amber' | 'teal' | 'indigo' | 'emerald';
+}
+
+export function getOrderWorkflowSummary(
+  orderId: string,
+  managementRecords: readonly PlanningManagementRecord[],
+  unitExecutions: UnitExecutionMap
+): OrderWorkflowSummary {
+  const mgmt = managementRecords.find((item) => item.orderId === orderId);
+  if (!mgmt) {
+    return {
+      stepIndex: 0,
+      stageLabel: 'ثبت بازرگانی',
+      unitStatus: 'در انتظار تخصیص برنامه‌ریزی',
+      machineCount: 0,
+      tone: 'slate',
+    };
+  }
+
+  const exec = unitExecutions[orderId];
+  const machineCount = mgmt.selectedMachines.length;
+
+  if (mgmt.stage === 'ورق سازی') {
+    return {
+      stepIndex: 1,
+      stageLabel: 'ورق سازی',
+      unitStatus: exec?.sheet?.status ?? 'در انتظار تولید ورق',
+      machineCount,
+      tone: 'blue',
+    };
+  }
+
+  if (mgmt.stage === 'کارتن سازی') {
+    const cartonStations = getMachinesForUnit(mgmt.selectedMachines, 'carton');
+    const trackedStations = cartonStations.length > 0 ? cartonStations : mgmt.selectedMachines;
+    const doneStations = trackedStations.filter((m) =>
+      exec?.carton?.completedMachines?.includes(m)
+    ).length;
+    const baseStatus = exec?.carton?.status ?? 'در انتظار تبدیل';
+    const progressSuffix =
+      trackedStations.length > 0
+        ? ` (${formatNumberFa(doneStations)} از ${formatNumberFa(trackedStations.length)} ایستگاه)`
+        : '';
+    return {
+      stepIndex: 2,
+      stageLabel: 'کارتن سازی',
+      unitStatus: `${baseStatus}${progressSuffix}`,
+      machineCount,
+      tone: 'amber',
+    };
+  }
+
+  if (mgmt.stage === 'تاییدیه بازرگانی') {
+    return {
+      stepIndex: 3,
+      stageLabel: 'تاییدیه بازرگانی',
+      unitStatus: exec?.commercialApproval?.status ?? 'در انتظار بررسی نهایی بازرگانی',
+      machineCount,
+      tone: 'teal',
+    };
+  }
+
+  if (mgmt.stage === 'ارسال') {
+    return {
+      stepIndex: 4,
+      stageLabel: 'ارسال',
+      unitStatus: exec?.shipping?.status ?? 'آماده بارگیری',
+      machineCount,
+      tone: 'indigo',
+    };
+  }
+
+  return {
+    stepIndex: 5,
+    stageLabel: 'پایان',
+    unitStatus: 'تحویل مشتری شد',
+    machineCount,
+    tone: 'emerald',
+  };
 }

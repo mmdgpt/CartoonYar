@@ -264,7 +264,7 @@ export function ProductionDecisionForm({
                 </div>
               </div>
 
-              {/* کادر اختیاری توضیحات برای ۶ گزینه زرد */}
+              {/* کادر اجباری توضیحات هماهنگی برای ۶ گزینه زرد */}
               {needsCoordination && (
                 <div className="rounded-xl border border-amber-300 bg-amber-50/70 p-4 dark:border-amber-500/40 dark:bg-amber-950/25">
                   <div className="flex flex-col gap-1.5">
@@ -272,16 +272,17 @@ export function ProductionDecisionForm({
                       htmlFor="coordination-notes"
                       className="text-[12.5px] font-bold text-amber-950 dark:text-amber-100"
                     >
-                      توضیحات (اختیاری)
+                      توضیحات هماهنگی <span className="text-rose-500">*</span>
                     </label>
                     <textarea
                       id="coordination-notes"
                       rows={2}
+                      required
                       value={draft.coordinationNotes}
                       onChange={(e) =>
                         onChangeDraft((prev) => ({ ...prev, coordinationNotes: e.target.value }))
                       }
-                      placeholder="در صورت نیاز، جزئیات هماهنگی برای کلیشه، قالب، پوستر یا کاغذ را وارد کنید..."
+                      placeholder="جزئیات هماهنگی برای کلیشه، قالب، پوستر یا کاغذ را وارد کنید (تکمیل الزامی است)..."
                       className="w-full rounded-lg border border-amber-300 bg-white p-2.5 text-[13px] text-slate-800 placeholder:text-slate-400 focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-500/20 dark:border-amber-500/40 dark:bg-slate-900 dark:text-slate-100"
                     />
                   </div>
@@ -328,7 +329,7 @@ export function ProductionDecisionForm({
       {/* دکمه ثبت */}
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[#F3F3F3] pt-4 dark:border-slate-800">
         <p className="text-xs text-[#8D9EB5]">
-          فیلدهای آپلود فایل اکسل، تاریخ نیاز مشتری و امکان تولید به همراه زیرگزینه اجباری هستند.
+          تکمیل تمامی مراحل و فیلدهای اجباری (فایل اکسل، تاریخ نیاز مشتری، امکان تولید، زیرگزینه و توضیحات هماهنگی) برای تایید و ثبت الزامی است.
         </p>
 
         <button

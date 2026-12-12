@@ -408,6 +408,9 @@ export async function updateLocalMember(
     if (!nextPermissions.includes('member_management')) {
       nextPermissions = ['member_management', ...nextPermissions];
     }
+    if (!nextPermissions.includes('system_backup')) {
+      nextPermissions = [...nextPermissions, 'system_backup'];
+    }
   } else if (nextPermissions.length === 0) {
     return { ok: false, error: 'حداقل یک دسترسی (چک‌باکس) برای کاربر انتخاب کنید.' };
   }
@@ -449,4 +452,62 @@ export function deleteLocalMember(
     storage
   );
   return { ok: true };
+}
+
+export function restoreLocalMemberProfiles(
+  incomingProfiles: readonly AuthUser[],
+  actingUserRole: 'admin' | 'member',
+  storage: StorageLike | null = getDefaultStorage()
+): { updatedCount: number; unmatchedUsernames: string[]; members: AuthUser[] } {
+  const members = readLocalMembers(storage);
+  let updatedCount = 0;
+  const unmatchedUsernames: string[] = [];
+  const now = new Date().toISOString();
+
+  for (const profile of incomingProfiles) {
+    const normalized = normalizeUsername(profile.username);
+    if (!isValidUsername(normalized)) continue;
+
+    const idx = members.findIndex(
+      (m) => m.id === profile.id || m.username === normalized
+    );
+    if (idx === -1) {
+      if (profile.role !== 'admin') {
+        unmatchedUsernames.push(normalized);
+      }
+      continue;
+    }
+
+    const current = members[idx];
+    if (current.role === 'admin' && actingUserRole !== 'admin') {
+      continue;
+    }
+
+    const nextFullName = profile.fullName.trim().slice(0, 80) || current.fullName;
+    let nextPermissions = sanitizePermissions(profile.permissions);
+    if (current.role === 'admin') {
+      nextPermissions = [...ALL_PERMISSION_KEYS];
+    } else if (nextPermissions.length === 0) {
+      nextPermissions = current.permissions;
+    }
+
+    members[idx] = {
+      ...current,
+      fullName: nextFullName,
+      permissions: nextPermissions,
+      isActive: current.role === 'admin' ? true : Boolean(profile.isActive),
+      updatedAt: now,
+    };
+    updatedCount += 1;
+  }
+
+  if (updatedCount > 0) {
+    writeLocalMembers(members, storage);
+  }
+
+  return {
+    updatedCount,
+    unmatchedUsernames,
+    members: members.map(toPublicUser),
+  };
 }

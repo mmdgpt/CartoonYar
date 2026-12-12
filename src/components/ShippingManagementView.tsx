@@ -1,11 +1,13 @@
 import React from 'react';
 import {
+  AlertCircle,
   CheckCircle2,
   Lock,
   PackageCheck,
   Save,
   Search,
   Send,
+  ShieldCheck,
   Truck,
 } from 'lucide-react';
 import type {
@@ -21,6 +23,7 @@ import {
   formatNumberFa,
   getRecordsForUnitStage,
   toPersianDigits,
+  validateShippingExecution,
 } from '../utils/planningLogic';
 import { JalaliDatePicker } from './JalaliDatePicker';
 import { UnitReadOnlyField } from './UnitFieldPrimitives';
@@ -56,7 +59,6 @@ export function ShippingManagementView({
   onNavigateToPlanningManagement,
 }: ShippingManagementViewProps) {
   const [searchQuery, setSearchQuery] = React.useState('');
-  const [viewMode, setViewMode] = React.useState<'active' | 'completed'>('active');
   const [selectedRecordId, setSelectedRecordId] = React.useState<string>('');
 
   const activeShippingRecords = React.useMemo(
@@ -64,20 +66,12 @@ export function ShippingManagementView({
     [managementRecords]
   );
 
-  const completedShippingRecords = React.useMemo(
-    () => getRecordsForUnitStage(managementRecords, 'پایان'),
-    [managementRecords]
-  );
-
-  const visibleStageRecords =
-    viewMode === 'active' ? activeShippingRecords : completedShippingRecords;
-
   const enrichedRecords = React.useMemo(() => {
-    return visibleStageRecords.map((record) => {
+    return activeShippingRecords.map((record) => {
       const linkedOrder = orders.find((o) => o.id === record.orderId) ?? record.orderSnapshot;
       return { record, linkedOrder, pdfData: linkedOrder.pdfData };
     });
-  }, [visibleStageRecords, orders]);
+  }, [activeShippingRecords, orders]);
 
   const filteredRecords = React.useMemo(
     () => filterOrdersForManagement(enrichedRecords, searchQuery),
@@ -107,38 +101,43 @@ export function ShippingManagementView({
   const [dispatchDate, setDispatchDate] = React.useState('');
   const [shippedQty, setShippedQty] = React.useState('');
   const [unitNotes, setUnitNotes] = React.useState('');
+  const [validationErrors, setValidationErrors] = React.useState<string[]>([]);
 
   React.useEffect(() => {
     if (!activeEntry) return;
     const saved = unitExecutions[activeEntry.record.orderId]?.shipping;
-    setStatus(
-      saved?.status ??
-        (activeEntry.record.stage === 'پایان' ? 'تحویل مشتری شد' : 'آماده بارگیری')
-    );
+    setStatus(saved?.status ?? 'آماده بارگیری');
     setDriverName(saved?.driverName ?? '');
     setVehiclePlate(saved?.vehiclePlate ?? '');
     setWaybillNumber(saved?.waybillNumber ?? '');
     setDispatchDate(saved?.dispatchDate ?? '');
     setShippedQty(saved?.shippedQty ?? '');
     setUnitNotes(saved?.unitNotes ?? '');
+    setValidationErrors([]);
   }, [activeEntry, unitExecutions]);
 
   const handleSave = (e: React.FormEvent, completeOrder = false) => {
     e.preventDefault();
     if (!activeEntry) return;
-    onSaveShippingExecution(
-      activeEntry.record,
-      {
-        status: completeOrder ? 'تحویل مشتری شد' : status,
-        driverName: driverName.trim(),
-        vehiclePlate: vehiclePlate.trim(),
-        waybillNumber: waybillNumber.trim(),
-        dispatchDate: dispatchDate.trim(),
-        shippedQty: shippedQty.trim(),
-        unitNotes: unitNotes.trim(),
-      },
-      completeOrder
-    );
+
+    const payload: Omit<ShippingUnitExecution, 'updatedAt'> = {
+      status: completeOrder ? 'تحویل مشتری شد' : status,
+      driverName: driverName.trim(),
+      vehiclePlate: vehiclePlate.trim(),
+      waybillNumber: waybillNumber.trim(),
+      dispatchDate: dispatchDate.trim(),
+      shippedQty: shippedQty.trim(),
+      unitNotes: unitNotes.trim(),
+    };
+
+    const errors = validateShippingExecution(payload);
+    if (errors.length > 0) {
+      setValidationErrors(errors);
+      return;
+    }
+
+    setValidationErrors([]);
+    onSaveShippingExecution(activeEntry.record, payload, completeOrder);
   };
 
   return (
@@ -151,33 +150,14 @@ export function ShippingManagementView({
             <span>مدیریت ارسال</span>
           </h1>
           <p className="mt-1 text-xs text-[#8D9EB5]">
-            سفارش‌های ارجاع‌شده به واحد ارسال، مشخصات آدرس حمل و رابط مشتری، ثبت بارنامه و تایید تحویل نهایی
+            سفارش‌های دارای تاییدیه نهایی ارسال از بازرگانی، مشخصات آدرس حمل و رابط مشتری، ثبت بارنامه و تایید تحویل نهایی (پس از تحویل، سفارش به بخش «سفارشات پایان یافته» بازرگانی منتقل می‌شود)
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
-          <button
-            type="button"
-            onClick={() => setViewMode('active')}
-            className={`rounded-lg border px-3 py-1.5 font-bold transition-colors ${
-              viewMode === 'active'
-                ? 'border-[#589BFF] bg-[#589BFF] text-white'
-                : 'border-[#DCEBFF] bg-[#EEF5FF] text-[#1D4ED8] dark:border-[#589BFF]/40 dark:bg-[#589BFF]/20 dark:text-[#93C5FD]'
-            }`}
-          >
-            آماده و در صف ارسال ({formatNumberFa(activeShippingRecords.length)})
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('completed')}
-            className={`rounded-lg border px-3 py-1.5 font-bold transition-colors ${
-              viewMode === 'completed'
-                ? 'border-emerald-600 bg-emerald-600 text-white'
-                : 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200'
-            }`}
-          >
-            پایان‌یافته / تحویل‌شده ({formatNumberFa(completedShippingRecords.length)})
-          </button>
+          <span className="rounded-lg border border-[#DCEBFF] bg-[#EEF5FF] px-3 py-1.5 font-bold text-[#1D4ED8] dark:border-[#589BFF]/40 dark:bg-[#589BFF]/20 dark:text-[#93C5FD]">
+            آماده و در صف ارسال: {formatNumberFa(activeShippingRecords.length)}
+          </span>
         </div>
       </div>
 
@@ -189,16 +169,14 @@ export function ShippingManagementView({
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-[#F3F3F3] pb-3 dark:border-slate-800">
           <div>
             <h2 className="text-[15px] font-bold text-slate-900 dark:text-white">
-              {viewMode === 'active'
-                ? `سفارش‌های در صف ارسال (${formatNumberFa(filteredRecords.length)})`
-                : `سفارش‌های تحویل‌شده و پایان‌یافته (${formatNumberFa(filteredRecords.length)})`}
+              سفارش‌های در صف ارسال ({formatNumberFa(filteredRecords.length)})
             </h2>
             <p className="mt-0.5 text-xs text-[#8D9EB5]">
               برای مشاهده آدرس حمل، تلفن رابط و ثبت مشخصات بارگیری و راننده روی سفارش کلیک کنید.
             </p>
           </div>
 
-          {visibleStageRecords.length > 0 && (
+          {activeShippingRecords.length > 0 && (
             <div className="relative w-full sm:w-72">
               <Search className="pointer-events-none absolute right-3 top-2.5 h-4 w-4 text-[#8D9EB5]" />
               <input
@@ -212,22 +190,18 @@ export function ShippingManagementView({
           )}
         </div>
 
-        {visibleStageRecords.length === 0 ? (
+        {activeShippingRecords.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-[#DCEBFF] bg-[#FAFCFF] p-8 text-center dark:border-slate-700 dark:bg-slate-900/40">
             <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-              {viewMode === 'active'
-                ? 'در حال حاضر هیچ سفارشی در مرحله «ارسال» قرار ندارد.'
-                : 'هنوز هیچ سفارشی به مرحله «پایان» نرسیده است.'}
+              در حال حاضر هیچ سفارشی در مرحله «ارسال» قرار ندارد. سفارش‌های تحویل‌شده پس از پایان ارسال در «بازرگانی / سفارشات پایان یافته» بایگانی می‌شوند.
             </p>
-            {viewMode === 'active' && (
-              <button
-                type="button"
-                onClick={onNavigateToPlanningManagement}
-                className="inline-flex h-9 items-center gap-2 rounded-lg bg-[#589BFF] px-4 text-xs font-bold text-white shadow-sm hover:bg-[#4288F5]"
-              >
-                <span>رفتن به «مدیریت برنامه ریزی»</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={onNavigateToPlanningManagement}
+              className="inline-flex h-9 items-center gap-2 rounded-lg bg-[#589BFF] px-4 text-xs font-bold text-white shadow-sm hover:bg-[#4288F5]"
+            >
+              <span>رفتن به «مدیریت برنامه ریزی»</span>
+            </button>
           </div>
         ) : filteredRecords.length === 0 ? (
           <div className="rounded-lg border border-dashed border-[#DCEBFF] p-6 text-center text-xs text-[#8D9EB5]">
@@ -317,6 +291,7 @@ export function ShippingManagementView({
         const h = linkedOrder.pdfData.headerSpecs;
         const p = linkedOrder.pdfData.packagingAndFooter;
         const cartonReport = unitExecutions[record.orderId]?.carton;
+        const commercialApproval = unitExecutions[record.orderId]?.commercialApproval;
 
         return (
           <div className="space-y-5">
@@ -357,8 +332,28 @@ export function ShippingManagementView({
                 <UnitReadOnlyField label="متراژ / گراماژ" value={`${p.totalAreaM2} | ${p.totalGsm}`} />
               </div>
 
+              {commercialApproval && (
+                <div className="mt-4 rounded-lg border border-teal-200 bg-teal-50/70 px-3.5 py-2.5 text-xs text-teal-950 dark:border-teal-500/35 dark:bg-teal-950/30 dark:text-teal-100">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                    <span className="inline-flex items-center gap-1.5 font-extrabold text-teal-800 dark:text-teal-300">
+                      <ShieldCheck className="h-4 w-4 shrink-0" />
+                      <span>تاییدیه ارسال بازرگانی:</span>
+                    </span>
+                    <span>
+                      تاییدکننده: <strong>{commercialApproval.approverName}</strong>
+                    </span>
+                    <span className="tabular-nums">
+                      تاریخ تایید: <strong>{toPersianDigits(commercialApproval.approvalDate)}</strong>
+                    </span>
+                    {commercialApproval.approvalNotes && (
+                      <span>— {commercialApproval.approvalNotes}</span>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {cartonReport && (cartonReport.producedCartonCount || cartonReport.packedPalletCount || cartonReport.unitNotes) && (
-                <div className="mt-4 rounded-lg border border-[#DCEBFF] bg-[#F8FBFF] px-3.5 py-2.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900/50 dark:text-slate-200">
+                <div className="mt-3 rounded-lg border border-[#DCEBFF] bg-[#F8FBFF] px-3.5 py-2.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900/50 dark:text-slate-200">
                   <span className="font-bold text-[#1D4ED8] dark:text-[#93C5FD]">گزارش تحویل واحد کارتن‌سازی: </span>
                   {cartonReport.producedCartonCount && (
                     <span className="ml-3">کارتن تولیدشده: <strong>{toPersianDigits(cartonReport.producedCartonCount)}</strong></span>
@@ -381,6 +376,7 @@ export function ShippingManagementView({
             {/* پنل مدیریت ارسال و بارگیری */}
             <form
               onSubmit={(e) => handleSave(e, false)}
+              noValidate
               aria-label="پنل مدیریت ارسال و بارگیری"
               className="rounded-xl border border-[#EEEEEE] bg-white p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:border-slate-800 dark:bg-[#162033]"
             >
@@ -396,16 +392,36 @@ export function ShippingManagementView({
                 )}
               </div>
 
+              {validationErrors.length > 0 && (
+                <div
+                  role="alert"
+                  className="mb-4 rounded-lg border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-200"
+                >
+                  <div className="flex items-center gap-2 font-bold">
+                    <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                    <span>تکمیل تمامی فیلدهای اجباری زیر برای تایید و ارسال الزامی است:</span>
+                  </div>
+                  <ul className="mt-2 list-disc space-y-1 pr-5">
+                    {validationErrors.map((err, idx) => (
+                      <li key={idx}>{err}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="shipping-status" className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                    وضعیت ارسال
+                    وضعیت ارسال <span className="text-rose-500">*</span>
                   </label>
                   <select
                     id="shipping-status"
                     dir="rtl"
                     value={status}
-                    onChange={(e) => setStatus(e.target.value as ShippingWorkStatus)}
+                    onChange={(e) => {
+                      setStatus(e.target.value as ShippingWorkStatus);
+                      setValidationErrors([]);
+                    }}
                     className="h-10 rounded-lg border border-[#E5E7EB] bg-white px-3 text-xs font-bold text-slate-800 focus:border-[#589BFF] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                   >
                     {SHIPPING_WORK_STATUSES.map((st) => (
@@ -418,13 +434,17 @@ export function ShippingManagementView({
 
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="shipping-driver" className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                    نام راننده / باربری
+                    نام راننده / باربری <span className="text-rose-500">*</span>
                   </label>
                   <input
                     id="shipping-driver"
                     type="text"
+                    required
                     value={driverName}
-                    onChange={(e) => setDriverName(e.target.value)}
+                    onChange={(e) => {
+                      setDriverName(e.target.value);
+                      setValidationErrors([]);
+                    }}
                     placeholder="نام راننده یا نام باربری..."
                     className="h-10 rounded-lg border border-[#E5E7EB] bg-white px-3 text-xs text-slate-800 focus:border-[#589BFF] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                   />
@@ -432,13 +452,17 @@ export function ShippingManagementView({
 
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="shipping-plate" className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                    شماره پلاک خودرو
+                    شماره پلاک خودرو <span className="text-rose-500">*</span>
                   </label>
                   <input
                     id="shipping-plate"
                     type="text"
+                    required
                     value={vehiclePlate}
-                    onChange={(e) => setVehiclePlate(e.target.value)}
+                    onChange={(e) => {
+                      setVehiclePlate(e.target.value);
+                      setValidationErrors([]);
+                    }}
                     placeholder="مثلاً ۱۲ ع ۳۴۵ ایران ۶۶"
                     className="h-10 rounded-lg border border-[#E5E7EB] bg-white px-3 text-xs text-slate-800 focus:border-[#589BFF] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                   />
@@ -446,13 +470,17 @@ export function ShippingManagementView({
 
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="shipping-waybill" className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                    شماره بارنامه / حواله خروج
+                    شماره بارنامه / حواله خروج <span className="text-rose-500">*</span>
                   </label>
                   <input
                     id="shipping-waybill"
                     type="text"
+                    required
                     value={waybillNumber}
-                    onChange={(e) => setWaybillNumber(e.target.value)}
+                    onChange={(e) => {
+                      setWaybillNumber(e.target.value);
+                      setValidationErrors([]);
+                    }}
                     placeholder="شماره حواله خروج یا بارنامه..."
                     className="h-10 rounded-lg border border-[#E5E7EB] bg-white px-3 text-xs text-slate-800 focus:border-[#589BFF] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                   />
@@ -463,19 +491,27 @@ export function ShippingManagementView({
                     id="shipping-dispatch-date"
                     label="تاریخ ارسال (شمسی)"
                     value={dispatchDate}
-                    onChange={setDispatchDate}
+                    onChange={(val) => {
+                      setDispatchDate(val);
+                      setValidationErrors([]);
+                    }}
+                    required
                   />
                 </div>
 
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="shipping-qty" className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                    تعداد ارسال‌شده
+                    تعداد ارسال‌شده <span className="text-rose-500">*</span>
                   </label>
                   <input
                     id="shipping-qty"
                     type="text"
+                    required
                     value={shippedQty}
-                    onChange={(e) => setShippedQty(e.target.value)}
+                    onChange={(e) => {
+                      setShippedQty(e.target.value);
+                      setValidationErrors([]);
+                    }}
                     placeholder={`تعداد درخواست: ${toPersianDigits(h.requestedQty)}`}
                     className="h-10 rounded-lg border border-[#E5E7EB] bg-white px-3 text-xs text-slate-800 focus:border-[#589BFF] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                   />
@@ -484,27 +520,34 @@ export function ShippingManagementView({
 
               <div className="mt-4 flex flex-col gap-1.5">
                 <label htmlFor="shipping-unit-notes" className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                  توضیحات واحد ارسال
+                  توضیحات واحد ارسال <span className="text-rose-500">*</span>
                 </label>
                 <textarea
                   id="shipping-unit-notes"
                   rows={2}
+                  required
                   value={unitNotes}
-                  onChange={(e) => setUnitNotes(e.target.value)}
+                  onChange={(e) => {
+                    setUnitNotes(e.target.value);
+                    setValidationErrors([]);
+                  }}
                   placeholder="توضیحات هماهنگی با مشتری، ساعت تخلیه یا وضعیت رسید تحویل..."
                   className="w-full rounded-lg border border-[#E5E7EB] bg-white p-2.5 text-xs text-slate-800 focus:border-[#589BFF] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                 />
               </div>
 
-              <div className="mt-5 flex flex-wrap items-center justify-end gap-2.5 border-t border-[#F3F3F3] pt-4 dark:border-slate-800">
-                <button
-                  type="submit"
-                  className="inline-flex h-10 items-center gap-2 rounded-lg border border-[#589BFF] bg-[#EEF5FF] px-4 text-xs font-bold text-[#1D4ED8] hover:bg-[#589BFF] hover:text-white transition-colors dark:bg-[#589BFF]/15 dark:text-[#93C5FD]"
-                >
-                  <Save className="h-4 w-4" />
-                  <span>ذخیره اطلاعات ارسال</span>
-                </button>
-                {record.stage !== 'پایان' && (
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-2.5 border-t border-[#F3F3F3] pt-4 dark:border-slate-800">
+                <p className="text-xs text-[#8D9EB5]">
+                  تکمیل تمامی فیلدهای بالا الزامی است. پس از تایید نهایی، سفارش از بخش‌های عملیاتی حذف و در «بازرگانی / سفارشات پایان یافته» ذخیره می‌شود.
+                </p>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="submit"
+                    className="inline-flex h-10 items-center gap-2 rounded-lg border border-[#589BFF] bg-[#EEF5FF] px-4 text-xs font-bold text-[#1D4ED8] hover:bg-[#589BFF] hover:text-white transition-colors dark:bg-[#589BFF]/15 dark:text-[#93C5FD]"
+                  >
+                    <Save className="h-4 w-4" />
+                    <span>ذخیره اطلاعات ارسال</span>
+                  </button>
                   <button
                     type="button"
                     onClick={(e) => handleSave(e, true)}
@@ -513,7 +556,7 @@ export function ShippingManagementView({
                     <CheckCircle2 className="h-4 w-4" />
                     <span>ثبت تحویل و پایان سفارش</span>
                   </button>
-                )}
+                </div>
               </div>
             </form>
           </div>
