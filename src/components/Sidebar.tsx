@@ -30,23 +30,14 @@ interface SidebarProps {
   activePage: ActiveMenuPage;
   onSelectPage: (page: ActiveMenuPage) => void;
   currentUser: AuthUser;
-  membersCount: number;
-  backupCount: number;
-  activityLogsCount: number;
-  plannedCount: number;
-  approvalCount: number;
-  completedCount: number;
-  managementCount: number;
-  sheetCount: number;
-  cartonCount: number;
-  shippingCount: number;
+  unreadCounts: Record<ActiveMenuPage, number>;
 }
 
 interface SidebarSubItem {
   page: ActiveMenuPage;
   itemLabel: string;
   ItemIcon: React.ComponentType<{ className?: string }>;
-  count: number;
+  unreadCount: number;
 }
 
 interface SidebarCategory {
@@ -63,16 +54,7 @@ export function Sidebar({
   activePage,
   onSelectPage,
   currentUser,
-  membersCount,
-  backupCount,
-  activityLogsCount,
-  plannedCount,
-  approvalCount,
-  completedCount,
-  managementCount,
-  sheetCount,
-  cartonCount,
-  shippingCount,
+  unreadCounts,
 }: SidebarProps) {
   const [openGroups, setOpenGroups] = React.useState<Record<string, boolean>>({
     admin: true,
@@ -93,19 +75,19 @@ export function Sidebar({
           page: 'member_management',
           itemLabel: 'مدیریت اعضا',
           ItemIcon: Users,
-          count: membersCount,
+          unreadCount: unreadCounts.member_management,
         },
         {
           page: 'system_backup',
           itemLabel: 'پشتیبان‌گیری از اطلاعات',
           ItemIcon: DatabaseBackup,
-          count: backupCount,
+          unreadCount: unreadCounts.system_backup,
         },
         {
           page: 'activity_logs',
           itemLabel: 'گزارش تغییرات و فعالیت‌ها',
           ItemIcon: History,
-          count: activityLogsCount,
+          unreadCount: unreadCounts.activity_logs,
         },
       ],
     },
@@ -118,19 +100,19 @@ export function Sidebar({
           page: 'production_planning',
           itemLabel: 'برنامه ریزی تولید',
           ItemIcon: CalendarClock,
-          count: plannedCount,
+          unreadCount: unreadCounts.production_planning,
         },
         {
           page: 'order_approval',
           itemLabel: 'تاییدیه سفارش',
           ItemIcon: FileCheck2,
-          count: approvalCount,
+          unreadCount: unreadCounts.order_approval,
         },
         {
           page: 'completed_orders',
           itemLabel: 'سفارشات پایان یافته',
           ItemIcon: Archive,
-          count: completedCount,
+          unreadCount: unreadCounts.completed_orders,
         },
       ],
     },
@@ -143,13 +125,13 @@ export function Sidebar({
           page: 'planning_dashboard',
           itemLabel: 'داشبورد اختصاصی',
           ItemIcon: LayoutDashboard,
-          count: plannedCount,
+          unreadCount: unreadCounts.planning_dashboard,
         },
         {
           page: 'planning_management',
           itemLabel: 'مدیریت برنامه ریزی',
           ItemIcon: SlidersHorizontal,
-          count: managementCount,
+          unreadCount: unreadCounts.planning_management,
         },
       ],
     },
@@ -162,7 +144,7 @@ export function Sidebar({
           page: 'sheet_management',
           itemLabel: 'مدیریت ورق سازی',
           ItemIcon: ClipboardCheck,
-          count: sheetCount,
+          unreadCount: unreadCounts.sheet_management,
         },
       ],
     },
@@ -175,7 +157,7 @@ export function Sidebar({
           page: 'carton_management',
           itemLabel: 'مدیریت کارتن سازی',
           ItemIcon: Cog,
-          count: cartonCount,
+          unreadCount: unreadCounts.carton_management,
         },
       ],
     },
@@ -188,7 +170,7 @@ export function Sidebar({
           page: 'shipping_management',
           itemLabel: 'مدیریت ارسال',
           ItemIcon: PackageCheck,
-          count: shippingCount,
+          unreadCount: unreadCounts.shipping_management,
         },
       ],
     },
@@ -301,17 +283,12 @@ export function Sidebar({
                             <SubIcon className="h-[16px] w-[16px] shrink-0" />
                             {!collapsed && <span className="truncate">{item.itemLabel}</span>}
                           </span>
-                          {!collapsed && (
+                          {!collapsed && item.unreadCount > 0 && (
                             <span
-                              className={`inline-flex min-w-[22px] items-center justify-center rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
-                                isActive
-                                  ? 'bg-[#589BFF] text-white'
-                                  : item.count > 0
-                                    ? 'bg-[#EEF5FF] text-[#1D4ED8] dark:bg-[#589BFF]/20 dark:text-[#93C5FD]'
-                                    : 'text-[#8D9EB5]'
-                              }`}
+                              aria-label={`${formatNumberFa(item.unreadCount)} مورد جدید دیده‌نشده`}
+                              className="inline-flex min-w-[22px] items-center justify-center rounded-md bg-[#EEF5FF] px-1.5 py-0.5 text-[11px] font-bold tabular-nums text-[#1D4ED8] dark:bg-[#589BFF]/20 dark:text-[#93C5FD]"
                             >
-                              {formatNumberFa(item.count)}
+                              {formatNumberFa(item.unreadCount)}
                             </span>
                           )}
                         </button>

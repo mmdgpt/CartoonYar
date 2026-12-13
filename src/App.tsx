@@ -44,6 +44,13 @@ import {
   isValidActivityLogEntry,
   prependActivityLog,
 } from './utils/activityLogUtils';
+import {
+  type SeenSidebarItemsByUser,
+  computeAllUnreadCounts,
+  loadSeenSidebarItems,
+  markPageItemsAsSeen,
+  saveSeenSidebarItems,
+} from './utils/sidebarNotifications';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { ExcelUploadCard } from './components/ExcelUploadCard';
@@ -254,6 +261,9 @@ export default function App() {
   );
   const [activityLogs, setActivityLogs] = React.useState<ActivityLogEntry[]>(() =>
     loadActivityLogs()
+  );
+  const [seenSidebarItems, setSeenSidebarItems] = React.useState<SeenSidebarItemsByUser>(() =>
+    loadSeenSidebarItems()
   );
   const [darkMode, setDarkMode] = React.useState<boolean>(initialState.darkMode);
   const [draft, setDraft] = React.useState<ProductionPlanDraft>(() => createEmptyDraft());
@@ -699,6 +709,10 @@ export default function App() {
       // Ignore storage errors
     }
   }, [activityLogs]);
+
+  React.useEffect(() => {
+    saveSeenSidebarItems(seenSidebarItems);
+  }, [seenSidebarItems]);
 
   React.useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -1455,21 +1469,47 @@ export default function App() {
     [records, managementRecords, unitExecutions, completedOrders, members, activityLogs]
   );
 
-  const sheetCount = React.useMemo(
-    () => getRecordsForUnitStage(managementRecords, 'ورق سازی').length,
-    [managementRecords]
+  const pageItemKeys = React.useMemo<Record<ActiveMenuPage, string[]>>(
+    () => ({
+      member_management: members.map((m) => m.id),
+      system_backup: backupSnapshots.map((s) => s.id),
+      activity_logs: activityLogs.map((l) => l.id),
+      production_planning: records.map((r) => r.id),
+      order_approval: getRecordsForUnitStage(managementRecords, 'تاییدیه بازرگانی').map(
+        (r) => `${r.id}:${r.updatedAt}`
+      ),
+      completed_orders: completedOrders.map((c) => c.id),
+      planning_dashboard: records.map((r) => r.id),
+      planning_management: managementRecords.map((m) => `${m.id}:${m.stage}`),
+      sheet_management: getRecordsForUnitStage(managementRecords, 'ورق سازی').map(
+        (r) => `${r.id}:${r.updatedAt}`
+      ),
+      carton_management: getRecordsForUnitStage(managementRecords, 'کارتن سازی').map(
+        (r) => `${r.id}:${r.updatedAt}`
+      ),
+      shipping_management: getRecordsForUnitStage(managementRecords, 'ارسال').map(
+        (r) => `${r.id}:${r.updatedAt}`
+      ),
+    }),
+    [members, backupSnapshots, activityLogs, records, managementRecords, completedOrders]
   );
-  const cartonCount = React.useMemo(
-    () => getRecordsForUnitStage(managementRecords, 'کارتن سازی').length,
-    [managementRecords]
-  );
-  const approvalCount = React.useMemo(
-    () => getRecordsForUnitStage(managementRecords, 'تاییدیه بازرگانی').length,
-    [managementRecords]
-  );
-  const shippingCount = React.useMemo(
-    () => getRecordsForUnitStage(managementRecords, 'ارسال').length,
-    [managementRecords]
+
+  React.useEffect(() => {
+    if (!currentUser) return;
+    if (!hasPagePermission(currentUser, activePage)) return;
+    setSeenSidebarItems((prev) =>
+      markPageItemsAsSeen(prev, currentUser.id, activePage, pageItemKeys[activePage])
+    );
+  }, [currentUser, activePage, pageItemKeys]);
+
+  const sidebarUnreadCounts = React.useMemo(
+    () =>
+      computeAllUnreadCounts(
+        pageItemKeys,
+        currentUser ? seenSidebarItems[currentUser.id] : undefined,
+        activePage
+      ),
+    [pageItemKeys, currentUser, seenSidebarItems, activePage]
   );
 
   if (authStatusLoading) {
@@ -1506,6 +1546,9 @@ export default function App() {
 
   const handleSelectPageSafe = (page: ActiveMenuPage) => {
     if (hasPagePermission(currentUser, page)) {
+      setSeenSidebarItems((prev) =>
+        markPageItemsAsSeen(prev, currentUser.id, page, pageItemKeys[page])
+      );
       setActivePage(page);
     } else {
       showToast('شما مجوز دسترسی به این بخش را ندارید.');
@@ -1518,6 +1561,14 @@ export default function App() {
       return;
     }
     setPendingManagementOrderId(orderId);
+    setSeenSidebarItems((prev) =>
+      markPageItemsAsSeen(
+        prev,
+        currentUser.id,
+        'planning_management',
+        pageItemKeys.planning_management
+      )
+    );
     setActivePage('planning_management');
   };
 
@@ -1532,16 +1583,7 @@ export default function App() {
         activePage={activePage}
         onSelectPage={handleSelectPageSafe}
         currentUser={currentUser}
-        membersCount={members.length}
-        backupCount={backupSnapshots.length}
-        activityLogsCount={activityLogs.length}
-        plannedCount={records.length}
-        approvalCount={approvalCount}
-        completedCount={completedOrders.length}
-        managementCount={managementRecords.length}
-        sheetCount={sheetCount}
-        cartonCount={cartonCount}
-        shippingCount={shippingCount}
+        unreadCounts={sidebarUnreadCounts}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">

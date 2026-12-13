@@ -80,6 +80,13 @@ import {
   isValidActivityLogEntry,
   prependActivityLog,
 } from './activityLogUtils.ts';
+import {
+  computeAllUnreadCounts,
+  computeUnreadCount,
+  loadSeenSidebarItems,
+  markPageItemsAsSeen,
+  saveSeenSidebarItems,
+} from './sidebarNotifications.ts';
 
 describe('Production Order Planning Logic & Exact Excel Coordinate Extraction', () => {
   it('exposes exact 8 options for can_produce and 2 options for cannot_produce', () => {
@@ -1241,5 +1248,66 @@ describe('Production Order Planning Logic & Exact Excel Coordinate Extraction', 
       assert.equal(parsed.payload.data.activityLogs?.length, 3);
       assert.equal(parsed.payload.data.activityLogs?.[0]?.actorUsername, 'sara.com');
     }
+  });
+
+  it('tracks unseen sidebar counts per user, clears badge when section is opened, and reappears only for new items', () => {
+    const emptyKeys = {
+      member_management: ['u1', 'u2'],
+      system_backup: [],
+      activity_logs: ['l1', 'l2', 'l3'],
+      production_planning: ['ord1'],
+      order_approval: ['m1:t1'],
+      completed_orders: ['c1'],
+      planning_dashboard: ['ord1'],
+      planning_management: ['m1:ورق سازی'],
+      sheet_management: ['m1:t1'],
+      carton_management: [],
+      shipping_management: [],
+    };
+
+    assert.equal(computeUnreadCount(['a', 'b'], []), 2);
+    assert.equal(computeUnreadCount(['a', 'b'], ['a']), 1);
+    assert.equal(computeUnreadCount(['a', 'b'], ['a', 'b']), 0);
+
+    // Active page is always 0, while other unseen pages show exact unseen counts
+    const initialUnread = computeAllUnreadCounts(emptyKeys, undefined, 'member_management');
+    assert.equal(initialUnread.member_management, 0);
+    assert.equal(initialUnread.system_backup, 0);
+    assert.equal(initialUnread.activity_logs, 3);
+    assert.equal(initialUnread.order_approval, 1);
+
+    // Clicking activity_logs marks all 3 current logs as seen
+    let store = markPageItemsAsSeen({}, 'user-1', 'activity_logs', emptyKeys.activity_logs);
+    const afterVisit = computeAllUnreadCounts(emptyKeys, store['user-1'], 'member_management');
+    assert.equal(afterVisit.activity_logs, 0);
+    assert.equal(afterVisit.order_approval, 1);
+
+    // Marking the same keys again preserves reference equality
+    const sameStore = markPageItemsAsSeen(store, 'user-1', 'activity_logs', emptyKeys.activity_logs);
+    assert.equal(sameStore, store);
+
+    // When a new log arrives later, unread count becomes 1 only for the new item
+    const updatedKeys = {
+      ...emptyKeys,
+      activity_logs: ['l4', ...emptyKeys.activity_logs],
+    };
+    const afterNewLog = computeAllUnreadCounts(updatedKeys, store['user-1'], 'member_management');
+    assert.equal(afterNewLog.activity_logs, 1);
+
+    // Another user still sees all 4 logs as unseen until they open it
+    const otherUserUnread = computeAllUnreadCounts(updatedKeys, store['user-2'], 'member_management');
+    assert.equal(otherUserUnread.activity_logs, 4);
+
+    // Persistence round-trip
+    const mem = new Map<string, string>();
+    const storage: StorageLike = {
+      getItem: (k) => mem.get(k) ?? null,
+      setItem: (k, v) => {
+        mem.set(k, v);
+      },
+    };
+    saveSeenSidebarItems(store, storage);
+    const loaded = loadSeenSidebarItems(storage);
+    assert.deepEqual(loaded['user-1']?.activity_logs, ['l1', 'l2', 'l3']);
   });
 });
