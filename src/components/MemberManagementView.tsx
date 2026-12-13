@@ -1,25 +1,32 @@
 import React from 'react';
 import {
   AlertCircle,
+  Briefcase,
   Check,
   CheckSquare,
+  ClipboardList,
   Edit3,
   Eraser,
   Eye,
   EyeOff,
+  Factory,
   KeyRound,
+  Layers,
   Save,
   Search,
   Shield,
   ShieldCheck,
   Trash2,
+  Truck,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import type { AuthUser, PermissionKey } from '../types/productionPlanning';
 import {
   ALL_PERMISSION_KEYS,
   PERMISSION_OPTIONS,
+  type PermissionOptionItem,
   formatNumberFa,
 } from '../utils/planningLogic';
 
@@ -51,6 +58,36 @@ const PERMISSION_LABEL_MAP = Object.fromEntries(
   PERMISSION_OPTIONS.map((opt) => [opt.key, `${opt.category} / ${opt.label}`])
 ) as Record<PermissionKey, string>;
 
+const CATEGORY_ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
+  'مدیر سامانه': ShieldCheck,
+  بازرگانی: Briefcase,
+  'برنامه ریزی': ClipboardList,
+  'ورق سازی': Layers,
+  'کارتن سازی': Factory,
+  ارسال: Truck,
+};
+
+const PERMISSION_CATEGORIES: ReadonlyArray<{
+  category: string;
+  items: PermissionOptionItem[];
+}> = (() => {
+  const order: string[] = [];
+  const map = new Map<string, PermissionOptionItem[]>();
+  for (const opt of PERMISSION_OPTIONS) {
+    const existing = map.get(opt.category);
+    if (existing) {
+      existing.push(opt);
+    } else {
+      order.push(opt.category);
+      map.set(opt.category, [opt]);
+    }
+  }
+  return order.map((category) => ({
+    category,
+    items: map.get(category) ?? [],
+  }));
+})();
+
 export function MemberManagementView({
   currentUser,
   members,
@@ -68,6 +105,7 @@ export function MemberManagementView({
   const [showPassword, setShowPassword] = React.useState(false);
   const [isActive, setIsActive] = React.useState(true);
   const [permissions, setPermissions] = React.useState<PermissionKey[]>([]);
+  const [selectedCategory, setSelectedCategory] = React.useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = React.useState('');
   const [formError, setFormError] = React.useState<string | null>(null);
@@ -82,6 +120,7 @@ export function MemberManagementView({
     setShowPassword(false);
     setIsActive(true);
     setPermissions([]);
+    setSelectedCategory(null);
     setFormError(null);
   };
 
@@ -91,6 +130,22 @@ export function MemberManagementView({
     setPermissions((prev) =>
       prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key]
     );
+  };
+
+  const handleToggleCategoryAll = (categoryItems: readonly PermissionOptionItem[]) => {
+    setFormError(null);
+    const keys = categoryItems.map((item) => item.key);
+    const allSelected = keys.every((k) => permissions.includes(k));
+    if (allSelected) {
+      setPermissions((prev) =>
+        prev.filter((k) => {
+          if (editingIsAdmin && k === 'member_management') return true;
+          return !keys.includes(k);
+        })
+      );
+    } else {
+      setPermissions((prev) => Array.from(new Set([...prev, ...keys])));
+    }
   };
 
   const handleSelectAllPermissions = () => {
@@ -111,6 +166,10 @@ export function MemberManagementView({
     setPassword('');
     setIsActive(member.isActive);
     setPermissions([...member.permissions]);
+    const firstMatch = PERMISSION_CATEGORIES.find((group) =>
+      group.items.some((item) => member.permissions.includes(item.key))
+    );
+    setSelectedCategory(firstMatch?.category ?? null);
     setFormError(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -337,10 +396,10 @@ export function MemberManagementView({
           </div>
         </div>
 
-        {/* بخش چک‌باکس‌های دسترسی تمام قسمت‌ها */}
+        {/* بخش چک‌باکس‌های دسترسی: مرحله ۱ انتخاب دسته‌بندی، مرحله ۲ انتخاب زیرمجموعه‌ها */}
         <fieldset className="mt-5 rounded-xl border border-[#F0F4F8] bg-[#FAFCFF] p-4 dark:border-slate-800 dark:bg-slate-900/40">
           <legend className="sr-only">تعیین دسترسی گزینه‌ای بخش‌های سامانه</legend>
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Shield className="h-4 w-4 text-[#589BFF]" />
               <span className="text-[13.5px] font-bold text-slate-900 dark:text-white">
@@ -371,49 +430,184 @@ export function MemberManagementView({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {PERMISSION_OPTIONS.map((opt) => {
-              const checked = permissions.includes(opt.key);
-              const locked = editingIsAdmin && opt.key === 'member_management';
+          {/* مرحله ۱: انتخاب دسته‌بندی */}
+          <div>
+            <p className="mb-2 text-xs font-bold text-slate-700 dark:text-slate-300">
+              ۱. ابتدا دسته‌بندی مورد نظر را انتخاب کنید:
+            </p>
+            <div
+              role="tablist"
+              aria-label="انتخاب دسته‌بندی بخش‌های سامانه"
+              className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6"
+            >
+              {PERMISSION_CATEGORIES.map((group) => {
+                const CatIcon = CATEGORY_ICON_MAP[group.category] ?? Shield;
+                const isActiveCat = selectedCategory === group.category;
+                const selectedInCat = group.items.filter((item) =>
+                  permissions.includes(item.key)
+                ).length;
 
-              return (
-                <label
-                  key={opt.key}
-                  className={`flex items-start justify-between gap-3 rounded-xl border-2 px-4 py-3.5 transition-all select-none ${
-                    locked ? 'cursor-not-allowed opacity-90' : 'cursor-pointer'
-                  } ${
-                    checked
-                      ? 'border-[#589BFF] bg-[#EEF5FF] text-[#1D4ED8] ring-2 ring-[#589BFF]/15 dark:border-[#589BFF] dark:bg-[#589BFF]/20 dark:text-white'
-                      : 'border-[#E5E7EB] bg-white text-slate-700 hover:border-[#589BFF]/50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
-                  }`}
-                >
-                  <div className="flex items-start gap-3 min-w-0">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={locked}
-                      onChange={() => handleTogglePermission(opt.key)}
-                      className="mt-0.5 h-4 w-4 rounded accent-[#589BFF] shrink-0"
-                    />
-                    <div className="min-w-0">
-                      <span className="block text-[11px] font-semibold opacity-75">
-                        دسته {opt.category}
-                      </span>
-                      <span className="block text-[13.5px] font-extrabold">{opt.label}</span>
-                      <span className="mt-0.5 block text-[11px] leading-relaxed opacity-80">
-                        {opt.description}
-                      </span>
+                return (
+                  <button
+                    key={group.category}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActiveCat}
+                    onClick={() =>
+                      setSelectedCategory((prev) =>
+                        prev === group.category ? null : group.category
+                      )
+                    }
+                    className={`flex flex-col items-start gap-1.5 rounded-xl border-2 px-3.5 py-3 text-right transition-all ${
+                      isActiveCat
+                        ? 'border-[#589BFF] bg-[#EEF5FF] text-[#1D4ED8] ring-2 ring-[#589BFF]/15 dark:border-[#589BFF] dark:bg-[#589BFF]/20 dark:text-white'
+                        : selectedInCat > 0
+                          ? 'border-[#BFDBFE] bg-white text-slate-800 hover:border-[#589BFF] dark:border-[#589BFF]/40 dark:bg-slate-900 dark:text-slate-100'
+                          : 'border-[#E5E7EB] bg-white text-slate-700 hover:border-[#589BFF]/50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <CatIcon
+                        className={`h-4 w-4 shrink-0 ${
+                          isActiveCat || selectedInCat > 0
+                            ? 'text-[#589BFF]'
+                            : 'text-[#8D9EB5]'
+                        }`}
+                      />
+                      {selectedInCat > 0 && (
+                        <span className="inline-flex items-center gap-0.5 rounded-md bg-[#589BFF] px-1.5 py-0.5 text-[10.5px] font-bold text-white tabular-nums">
+                          {formatNumberFa(selectedInCat)}/{formatNumberFa(group.items.length)}
+                        </span>
+                      )}
                     </div>
-                  </div>
-                  {checked && (
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#589BFF] text-white">
-                      <Check className="h-3.5 w-3.5" />
+                    <span className="text-xs font-extrabold">{group.category}</span>
+                    <span className="text-[10.5px] text-[#64748B] tabular-nums dark:text-slate-400">
+                      {formatNumberFa(group.items.length)} زیرمجموعه
                     </span>
-                  )}
-                </label>
-              );
-            })}
+                  </button>
+                );
+              })}
+            </div>
           </div>
+
+          {/* مرحله ۲: نمایش گزینه‌های زیرمجموعه دسته‌بندی انتخاب‌شده */}
+          {(() => {
+            const activeGroup = selectedCategory
+              ? PERMISSION_CATEGORIES.find((g) => g.category === selectedCategory) ?? null
+              : null;
+
+            if (!activeGroup) {
+              return (
+                <div className="mt-4 rounded-xl border border-dashed border-[#CBD5E1] bg-white/80 px-4 py-6 text-center text-xs font-semibold text-[#64748B] dark:border-slate-700 dark:bg-slate-900/50 dark:text-slate-400">
+                  برای مشاهده و انتخاب دسترسی‌های زیرمجموعه، روی یکی از دسته‌بندی‌های بالا کلیک کنید.
+                </div>
+              );
+            }
+
+            const allCatSelected = activeGroup.items.every((item) =>
+              permissions.includes(item.key)
+            );
+
+            return (
+              <div
+                role="tabpanel"
+                aria-label={`زیرمجموعه‌های دسته ${activeGroup.category}`}
+                className="mt-4 rounded-xl border border-[#DCEBFF] bg-white p-4 dark:border-slate-700 dark:bg-slate-900/70"
+              >
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#F3F3F3] pb-2.5 dark:border-slate-800">
+                  <p className="text-xs font-bold text-slate-900 dark:text-white">
+                    ۲. گزینه‌های زیرمجموعه دسته{' '}
+                    <span className="text-[#1D4ED8] dark:text-[#93C5FD]">
+                      «{activeGroup.category}»
+                    </span>{' '}
+                    را انتخاب کنید:
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleCategoryAll(activeGroup.items)}
+                    className="inline-flex h-7 items-center gap-1 rounded-md border border-[#DCEBFF] bg-[#EEF5FF] px-2.5 text-[11px] font-bold text-[#1D4ED8] hover:bg-[#589BFF] hover:text-white dark:border-[#589BFF]/40 dark:bg-[#589BFF]/15 dark:text-[#93C5FD]"
+                  >
+                    <CheckSquare className="h-3 w-3" />
+                    <span>{allCatSelected ? 'لغو انتخاب همه این دسته' : 'انتخاب همه این دسته'}</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {activeGroup.items.map((opt) => {
+                    const checked = permissions.includes(opt.key);
+                    const locked = editingIsAdmin && opt.key === 'member_management';
+
+                    return (
+                      <label
+                        key={opt.key}
+                        className={`flex items-start justify-between gap-3 rounded-xl border-2 px-4 py-3.5 transition-all select-none ${
+                          locked ? 'cursor-not-allowed opacity-90' : 'cursor-pointer'
+                        } ${
+                          checked
+                            ? 'border-[#589BFF] bg-[#EEF5FF] text-[#1D4ED8] ring-2 ring-[#589BFF]/15 dark:border-[#589BFF] dark:bg-[#589BFF]/20 dark:text-white'
+                            : 'border-[#E5E7EB] bg-white text-slate-700 hover:border-[#589BFF]/50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-start gap-3 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={locked}
+                            onChange={() => handleTogglePermission(opt.key)}
+                            className="mt-0.5 h-4 w-4 rounded accent-[#589BFF] shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <span className="block text-[13.5px] font-extrabold">{opt.label}</span>
+                            <span className="mt-0.5 block text-[11px] leading-relaxed opacity-80">
+                              {opt.description}
+                            </span>
+                          </div>
+                        </div>
+                        {checked && (
+                          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#589BFF] text-white">
+                            <Check className="h-3.5 w-3.5" />
+                          </span>
+                        )}
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* خلاصه دسترسی‌های انتخاب‌شده از تمام دسته‌ها */}
+          {permissions.length > 0 && (
+            <div className="mt-4 border-t border-[#E5E7EB] pt-3 dark:border-slate-800">
+              <p className="mb-2 text-[11.5px] font-bold text-[#64748B] dark:text-slate-400">
+                دسترسی‌های انتخاب‌شده برای این کاربر ({formatNumberFa(permissions.length)} مورد):
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {permissions.map((perm) => {
+                  const locked = editingIsAdmin && perm === 'member_management';
+                  return (
+                    <span
+                      key={perm}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[#DCEBFF] bg-[#EEF5FF] px-2.5 py-1 text-[11px] font-bold text-[#1D4ED8] dark:border-[#589BFF]/40 dark:bg-[#589BFF]/20 dark:text-[#93C5FD]"
+                    >
+                      <Check className="h-3 w-3 shrink-0" />
+                      <span>{PERMISSION_LABEL_MAP[perm] ?? perm}</span>
+                      {!locked && (
+                        <button
+                          type="button"
+                          onClick={() => handleTogglePermission(perm)}
+                          aria-label={`حذف دسترسی ${PERMISSION_LABEL_MAP[perm] ?? perm}`}
+                          className="mr-0.5 rounded p-0.5 text-[#1D4ED8]/70 hover:bg-[#589BFF]/20 hover:text-rose-600 dark:text-[#93C5FD]"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </fieldset>
 
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[#F3F3F3] pt-4 dark:border-slate-800">
