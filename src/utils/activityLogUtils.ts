@@ -182,6 +182,7 @@ function normalizeQuery(raw: string): string {
 export interface ActivityLogFilterOptions {
   category?: 'all' | ActivityLogCategory;
   actionType?: 'all' | ActivityLogActionType;
+  actionTypes?: readonly ActivityLogActionType[];
   actorUsername?: 'all' | string;
   searchQuery?: string;
   sortBy?: ActivityLogSortField;
@@ -195,6 +196,7 @@ export function filterAndSortActivityLogs(
   const {
     category = 'all',
     actionType = 'all',
+    actionTypes,
     actorUsername = 'all',
     searchQuery = '',
     sortBy = 'timestamp',
@@ -202,10 +204,16 @@ export function filterAndSortActivityLogs(
   } = options;
 
   const q = normalizeQuery(searchQuery);
+  const activeActionSet =
+    actionTypes && actionTypes.length > 0 ? new Set<ActivityLogActionType>(actionTypes) : null;
 
   const filtered = logs.filter((entry) => {
     if (category !== 'all' && entry.category !== category) return false;
-    if (actionType !== 'all' && entry.actionType !== actionType) return false;
+    if (activeActionSet) {
+      if (!activeActionSet.has(entry.actionType)) return false;
+    } else if (actionType !== 'all' && entry.actionType !== actionType) {
+      return false;
+    }
     if (actorUsername !== 'all' && entry.actorUsername !== actorUsername) return false;
     if (q) {
       const haystack = normalizeQuery(
@@ -268,6 +276,20 @@ export function groupActivityLogsByCategory(logs: readonly ActivityLogEntry[]): 
     key: cat.key,
     title: cat.label,
     items: map.get(cat.key) ?? [],
+  }));
+}
+
+export function groupActivityLogsByAction(logs: readonly ActivityLogEntry[]): ActivityLogGroup[] {
+  const map = new Map<ActivityLogActionType, ActivityLogEntry[]>();
+  for (const item of logs) {
+    const arr = map.get(item.actionType);
+    if (arr) arr.push(item);
+    else map.set(item.actionType, [item]);
+  }
+  return ACTIVITY_ACTION_LIST.filter((act) => map.has(act.key)).map((act) => ({
+    key: act.key,
+    title: act.label,
+    items: map.get(act.key) ?? [],
   }));
 }
 

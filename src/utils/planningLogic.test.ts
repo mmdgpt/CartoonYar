@@ -75,6 +75,7 @@ import {
 import {
   createActivityLogEntry,
   filterAndSortActivityLogs,
+  groupActivityLogsByAction,
   groupActivityLogsByActor,
   groupActivityLogsByCategory,
   isValidActivityLogEntry,
@@ -1212,18 +1213,30 @@ describe('Production Order Planning Logic & Exact Excel Coordinate Extraction', 
       ['bahram.ship', 'sara.com', 'admin']
     );
 
-    // Filter by category, actor, actionType, and normalized Persian/digit search
+    // Filter by category, actor, single actionType, multi-select actionTypes (combined), and normalized Persian/digit search
     assert.equal(filterAndSortActivityLogs(allLogs, { category: 'shipping' }).length, 1);
     assert.equal(filterAndSortActivityLogs(allLogs, { actorUsername: 'sara.com' }).length, 1);
     assert.equal(filterAndSortActivityLogs(allLogs, { actionType: 'update' }).length, 1);
+    assert.deepEqual(
+      filterAndSortActivityLogs(allLogs, { actionTypes: ['create', 'complete'] }).map(
+        (item) => item.actionType
+      ),
+      ['complete', 'create']
+    );
+    assert.equal(filterAndSortActivityLogs(allLogs, { actionTypes: [] }).length, 3);
     assert.equal(filterAndSortActivityLogs(allLogs, { searchQuery: '2018011' })[0]?.id, e1.id);
     assert.equal(filterAndSortActivityLogs(allLogs, { searchQuery: 'گلسـ'.slice(0, 3) }).length, 1);
 
-    // Grouping by category and by actor
+    // Grouping by category, action, and actor
     const byCat = groupActivityLogsByCategory(allLogs);
     assert.deepEqual(
       byCat.map((g) => g.key),
       ['commercial', 'shipping', 'members']
+    );
+    const byAction = groupActivityLogsByAction(allLogs);
+    assert.deepEqual(
+      byAction.map((g) => g.key),
+      ['create', 'update', 'complete']
     );
     const byActor = groupActivityLogsByActor([e1, e2, e3, { ...e1, id: 'e4' }]);
     assert.equal(byActor[0]?.key, 'sara.com');

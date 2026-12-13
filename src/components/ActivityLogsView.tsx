@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   ArrowDownUp,
+  Check,
   Download,
   History,
   Layers,
@@ -11,7 +12,6 @@ import {
 } from 'lucide-react';
 import type {
   ActivityLogActionType,
-  ActivityLogCategory,
   ActivityLogEntry,
   ActivityLogSortField,
   SortDirection,
@@ -19,12 +19,11 @@ import type {
 import {
   ACTIVITY_ACTION_LIST,
   ACTIVITY_ACTION_META,
-  ACTIVITY_CATEGORY_LIST,
   ACTIVITY_CATEGORY_META,
   exportActivityLogsToExcel,
   filterAndSortActivityLogs,
+  groupActivityLogsByAction,
   groupActivityLogsByActor,
-  groupActivityLogsByCategory,
 } from '../utils/activityLogUtils';
 import { formatNumberFa } from '../utils/planningLogic';
 
@@ -32,7 +31,7 @@ interface ActivityLogsViewProps {
   logs: ActivityLogEntry[];
 }
 
-type DisplayMode = 'table' | 'by_category' | 'by_actor';
+type DisplayMode = 'table' | 'by_action' | 'by_actor';
 
 const SORT_FIELD_OPTIONS: ReadonlyArray<{
   key: ActivityLogSortField;
@@ -150,28 +149,26 @@ function ActivityLogTable({ entries }: { entries: ActivityLogEntry[] }) {
 }
 
 export function ActivityLogsView({ logs }: ActivityLogsViewProps) {
-  const [categoryFilter, setCategoryFilter] = React.useState<'all' | ActivityLogCategory>('all');
-  const [actionFilter, setActionFilter] = React.useState<'all' | ActivityLogActionType>('all');
+  const [selectedActionTypes, setSelectedActionTypes] = React.useState<ActivityLogActionType[]>([]);
   const [actorFilter, setActorFilter] = React.useState<string>('all');
   const [searchQuery, setSearchQuery] = React.useState('');
   const [sortBy, setSortBy] = React.useState<ActivityLogSortField>('timestamp');
   const [sortDirection, setSortDirection] = React.useState<SortDirection>('desc');
   const [displayMode, setDisplayMode] = React.useState<DisplayMode>('table');
 
-  const categoryCounts = React.useMemo(() => {
-    const counts: Record<ActivityLogCategory, number> = {
-      commercial: 0,
-      approval: 0,
-      planning: 0,
-      sheet: 0,
-      carton: 0,
-      shipping: 0,
-      members: 0,
-      backup: 0,
+  const actionCounts = React.useMemo(() => {
+    const counts: Record<ActivityLogActionType, number> = {
+      create: 0,
+      update: 0,
+      delete: 0,
+      stage_change: 0,
+      approve: 0,
+      complete: 0,
+      backup_restore: 0,
       auth: 0,
     };
     for (const log of logs) {
-      counts[log.category] = (counts[log.category] ?? 0) + 1;
+      counts[log.actionType] = (counts[log.actionType] ?? 0) + 1;
     }
     return counts;
   }, [logs]);
@@ -193,26 +190,25 @@ export function ActivityLogsView({ logs }: ActivityLogsViewProps) {
     return Array.from(map.values()).sort((a, b) => b.count - a.count);
   }, [logs]);
 
-  const activeCategoryCount = React.useMemo(
-    () => Object.values(categoryCounts).filter((count) => count > 0).length,
-    [categoryCounts]
+  const activeActionTypeCount = React.useMemo(
+    () => Object.values(actionCounts).filter((count) => count > 0).length,
+    [actionCounts]
   );
 
   const filteredLogs = React.useMemo(
     () =>
       filterAndSortActivityLogs(logs, {
-        category: categoryFilter,
-        actionType: actionFilter,
+        actionTypes: selectedActionTypes,
         actorUsername: actorFilter,
         searchQuery,
         sortBy,
         sortDirection,
       }),
-    [logs, categoryFilter, actionFilter, actorFilter, searchQuery, sortBy, sortDirection]
+    [logs, selectedActionTypes, actorFilter, searchQuery, sortBy, sortDirection]
   );
 
-  const groupedByCategory = React.useMemo(
-    () => groupActivityLogsByCategory(filteredLogs),
+  const groupedByAction = React.useMemo(
+    () => groupActivityLogsByAction(filteredLogs),
     [filteredLogs]
   );
 
@@ -225,14 +221,16 @@ export function ActivityLogsView({ logs }: ActivityLogsViewProps) {
     SORT_FIELD_OPTIONS.find((item) => item.key === sortBy) ?? SORT_FIELD_OPTIONS[0];
 
   const hasActiveFilters =
-    categoryFilter !== 'all' ||
-    actionFilter !== 'all' ||
-    actorFilter !== 'all' ||
-    searchQuery.trim().length > 0;
+    selectedActionTypes.length > 0 || actorFilter !== 'all' || searchQuery.trim().length > 0;
+
+  const handleToggleActionType = (actionType: ActivityLogActionType) => {
+    setSelectedActionTypes((prev) =>
+      prev.includes(actionType) ? prev.filter((item) => item !== actionType) : [...prev, actionType]
+    );
+  };
 
   const handleResetFilters = () => {
-    setCategoryFilter('all');
-    setActionFilter('all');
+    setSelectedActionTypes([]);
     setActorFilter('all');
     setSearchQuery('');
   };
@@ -299,16 +297,16 @@ export function ActivityLogsView({ logs }: ActivityLogsViewProps) {
 
         <div className="rounded-xl border border-[#EEEEEE] bg-white p-4 dark:border-slate-800 dark:bg-[#162033]">
           <p className="text-xs font-semibold text-[#64748B] dark:text-slate-400">
-            دسته‌بندی‌های دارای تغییر
+            انواع عملیات ثبت‌شده
           </p>
           <p className="mt-1.5 text-2xl font-extrabold text-emerald-700 tabular-nums dark:text-emerald-400">
-            {formatNumberFa(activeCategoryCount)}
+            {formatNumberFa(activeActionTypeCount)}
             <span className="mr-1.5 text-xs font-medium text-[#8D9EB5]">
-              از {formatNumberFa(ACTIVITY_CATEGORY_LIST.length)} بخش
+              از {formatNumberFa(ACTIVITY_ACTION_LIST.length)} عملیات
             </span>
           </p>
           <p className="mt-1.5 text-[11.5px] text-[#64748B] dark:text-slate-400">
-            پوشش کامل بازرگانی، تولید، ارسال و مدیریت
+            قابل فیلتر به‌صورت تکی یا ترکیبی
           </p>
         </div>
 
@@ -330,12 +328,19 @@ export function ActivityLogsView({ logs }: ActivityLogsViewProps) {
         aria-label="دسته‌بندی و مرتب‌سازی گزارش تغییرات"
         className="rounded-xl border border-[#EEEEEE] bg-white p-5 dark:border-slate-800 dark:bg-[#162033]"
       >
-        {/* ردیف ۱: دسته‌بندی‌های تعاملی */}
+        {/* ردیف ۱: انتخاب عملیات‌ها (تکی و ترکیبی) */}
         <div className="border-b border-[#F3F3F3] pb-4 dark:border-slate-800">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-[14px] font-bold text-slate-900 dark:text-white">
-              دسته‌بندی بر اساس بخش‌های سامانه
-            </h2>
+            <div className="flex flex-wrap items-baseline gap-2">
+              <h2 className="text-[14px] font-bold text-slate-900 dark:text-white">
+                فیلتر بر اساس نوع عملیات (انتخاب تکی یا ترکیبی)
+              </h2>
+              {selectedActionTypes.length > 0 && (
+                <span className="text-xs font-semibold text-[#1D4ED8] tabular-nums dark:text-[#93C5FD]">
+                  {formatNumberFa(selectedActionTypes.length)} عملیات انتخاب‌شده
+                </span>
+              )}
+            </div>
             <div
               role="group"
               aria-label="حالت نمایش گزارش تغییرات"
@@ -355,15 +360,15 @@ export function ActivityLogsView({ logs }: ActivityLogsViewProps) {
               </button>
               <button
                 type="button"
-                onClick={() => setDisplayMode('by_category')}
+                onClick={() => setDisplayMode('by_action')}
                 className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-bold whitespace-nowrap transition-colors ${
-                  displayMode === 'by_category'
+                  displayMode === 'by_action'
                     ? 'bg-white text-slate-900 shadow-xs dark:bg-[#162033] dark:text-white'
                     : 'text-[#64748B] hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                 }`}
               >
                 <Layers className="h-3.5 w-3.5" />
-                <span>گروه‌بندی دسته‌ها</span>
+                <span>گروه‌بندی عملیات‌ها</span>
               </button>
               <button
                 type="button"
@@ -381,42 +386,50 @@ export function ActivityLogsView({ logs }: ActivityLogsViewProps) {
           </div>
 
           <div
-            role="tablist"
-            aria-label="فیلتر دسته‌بندی تغییرات"
+            role="group"
+            aria-label="انتخاب نوع عملیات برای فیلتر ترکیبی"
             className="flex flex-wrap gap-1.5"
           >
             <button
               type="button"
-              role="tab"
-              aria-selected={categoryFilter === 'all'}
-              onClick={() => setCategoryFilter('all')}
+              aria-pressed={selectedActionTypes.length === 0}
+              onClick={() => setSelectedActionTypes([])}
               className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-bold whitespace-nowrap transition-colors ${
-                categoryFilter === 'all'
+                selectedActionTypes.length === 0
                   ? 'border-[#589BFF] bg-[#EEF5FF] text-[#1D4ED8] dark:border-[#589BFF] dark:bg-[#589BFF]/15 dark:text-[#93C5FD]'
                   : 'border-[#E5E7EB] bg-[#FAFAFA] text-slate-700 hover:border-[#589BFF]/40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
               }`}
             >
-              <span>همه بخش‌ها</span>
+              <span>همه نوع عملیات‌ها</span>
               <span className="tabular-nums opacity-75">({formatNumberFa(logs.length)})</span>
             </button>
 
-            {ACTIVITY_CATEGORY_LIST.map((cat) => {
-              const isSelected = categoryFilter === cat.key;
-              const count = categoryCounts[cat.key] ?? 0;
+            {ACTIVITY_ACTION_LIST.map((act) => {
+              const isSelected = selectedActionTypes.includes(act.key);
+              const count = actionCounts[act.key] ?? 0;
               return (
                 <button
-                  key={cat.key}
+                  key={act.key}
                   type="button"
-                  role="tab"
-                  aria-selected={isSelected}
-                  onClick={() => setCategoryFilter(cat.key)}
+                  aria-pressed={isSelected}
+                  onClick={() => handleToggleActionType(act.key)}
                   className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-bold whitespace-nowrap transition-colors ${
                     isSelected
                       ? 'border-[#589BFF] bg-[#EEF5FF] text-[#1D4ED8] dark:border-[#589BFF] dark:bg-[#589BFF]/15 dark:text-[#93C5FD]'
                       : 'border-[#E5E7EB] bg-white text-slate-700 hover:border-[#589BFF]/40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
                   }`}
                 >
-                  <span>{cat.label}</span>
+                  <span
+                    className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border transition-colors ${
+                      isSelected
+                        ? 'border-[#589BFF] bg-[#589BFF] text-white'
+                        : 'border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-800'
+                    }`}
+                    aria-hidden="true"
+                  >
+                    {isSelected && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                  </span>
+                  <span>{act.label}</span>
                   <span className="tabular-nums opacity-75">({formatNumberFa(count)})</span>
                 </button>
               );
@@ -424,9 +437,9 @@ export function ActivityLogsView({ logs }: ActivityLogsViewProps) {
           </div>
         </div>
 
-        {/* ردیف ۲: جستجو، فیلتر کاربر و نوع عملیات، و مرتب‌سازی */}
+        {/* ردیف ۲: جستجو، فیلتر کاربر و مرتب‌سازی */}
         <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12">
-          <div className="relative flex items-center lg:col-span-4">
+          <div className="relative flex items-center lg:col-span-5">
             <Search className="pointer-events-none absolute right-3 h-4 w-4 text-[#8D9EB5]" />
             <input
               type="search"
@@ -438,7 +451,7 @@ export function ActivityLogsView({ logs }: ActivityLogsViewProps) {
             />
           </div>
 
-          <div className="lg:col-span-2">
+          <div className="lg:col-span-3">
             <select
               aria-label="فیلتر بر اساس انجام‌دهنده کار"
               dir="rtl"
@@ -450,23 +463,6 @@ export function ActivityLogsView({ logs }: ActivityLogsViewProps) {
               {uniqueActors.map((actor) => (
                 <option key={actor.username} value={actor.username}>
                   {`${actor.fullName} (${actor.username}) — ${formatNumberFa(actor.count)}`}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="lg:col-span-2">
-            <select
-              aria-label="فیلتر بر اساس نوع عملیات"
-              dir="rtl"
-              value={actionFilter}
-              onChange={(e) => setActionFilter(e.target.value as 'all' | ActivityLogActionType)}
-              className="h-10 w-full rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-right text-xs font-semibold text-slate-800 focus:border-[#589BFF] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-            >
-              <option value="all">همه نوع عملیات‌ها</option>
-              {ACTIVITY_ACTION_LIST.map((act) => (
-                <option key={act.key} value={act.key}>
-                  {act.label}
                 </option>
               ))}
             </select>
@@ -559,7 +555,7 @@ export function ActivityLogsView({ logs }: ActivityLogsViewProps) {
           <ActivityLogTable entries={filteredLogs} />
         ) : (
           <div className="space-y-6">
-            {(displayMode === 'by_category' ? groupedByCategory : groupedByActor).map((group) => (
+            {(displayMode === 'by_action' ? groupedByAction : groupedByActor).map((group) => (
               <div key={group.key} className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E7EB] pb-2 dark:border-slate-800">
                   <div className="flex flex-wrap items-baseline gap-2">
