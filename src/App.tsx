@@ -548,9 +548,42 @@ export default function App() {
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         return { ok: false };
       }
+      if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        return {
+          ok: false,
+          error: `دامنه «${host}» در فهرست دامنه‌های مجاز Firebase Authentication ثبت نشده است. لطفاً آن را در بخش Authorized domains پنل Firebase اضافه کنید.`,
+        };
+      }
+      if (code === 'auth/popup-blocked') {
+        return {
+          ok: false,
+          error: 'پنجره ورود گوگل توسط مرورگر مسدود شد. لطفاً اجازه باز شدن پاپ‌آپ را بدهید و دوباره تلاش کنید.',
+        };
+      }
+      if (code === 'auth/network-request-failed') {
+        return {
+          ok: false,
+          error: 'ارتباط با سرور گوگل برقرار نشد. لطفاً اتصال اینترنت یا فیلترشکن را بررسی کنید.',
+        };
+      }
+      if (code === 'auth/operation-not-allowed') {
+        return {
+          ok: false,
+          error: 'ورود با گوگل در تنظیمات Firebase Authentication فعال نشده است.',
+        };
+      }
+      if (code === 'auth/web-storage-unsupported') {
+        return {
+          ok: false,
+          error: 'مرورگر شما اجازه ذخیره‌سازی نشست ورود را نمی‌دهد (کوکی یا حافظه مرورگر را فعال کنید).',
+        };
+      }
       return {
         ok: false,
-        error: 'ورود با گوگل انجام نشد. لطفاً اجازه باز شدن پنجره ورود را بدهید و دوباره تلاش کنید.',
+        error: code
+          ? `ورود با گوگل انجام نشد (کد خطا: ${code}).`
+          : 'ورود با گوگل انجام نشد. لطفاً دوباره تلاش کنید.',
       };
     }
   }, [showToast]);
