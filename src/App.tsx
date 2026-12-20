@@ -8,7 +8,11 @@ import type {
   AuthUser,
   CartonUnitExecution,
   CommercialApprovalExecution,
+  CommercialTeam,
+  CommissionRuleConfig,
   CompletedOrderRecord,
+  OrderCommercialMeta,
+  OrderCommercialMetaMap,
   PermissionKey,
   PlanningManagementRecord,
   ProductionPlanDraft,
@@ -51,6 +55,13 @@ import {
   markPageItemsAsSeen,
   saveSeenSidebarItems,
 } from './utils/sidebarNotifications';
+import {
+  buildUnifiedCommercialOrders,
+  createDefaultCommissionRule,
+  formatTomanFa,
+  isValidCommercialTeam,
+  isValidCommissionRule,
+} from './utils/commercialManagementUtils';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { ExcelUploadCard } from './components/ExcelUploadCard';
@@ -72,6 +83,9 @@ import { AdminSetupView } from './components/AdminSetupView';
 import { MemberManagementView } from './components/MemberManagementView';
 import { SystemBackupView } from './components/SystemBackupView';
 import { ActivityLogsView } from './components/ActivityLogsView';
+import { CommercialManagementDashboardView } from './components/CommercialManagementDashboardView';
+import { CommercialTeamsView } from './components/CommercialTeamsView';
+import { CommercialCommissionsView } from './components/CommercialCommissionsView';
 import {
   authenticateLocalUser,
   claimLocalInitialAdmin,
@@ -82,6 +96,34 @@ import {
   restoreLocalMemberProfiles,
   updateLocalMember,
 } from './utils/localAuthStore';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User as FirebaseUser,
+} from 'firebase/auth';
+import { auth, googleProvider, isQuotaExceededError } from './lib/firebase';
+import {
+  checkCloudAccess,
+  clearKnownCloudCache,
+  cloudAppendActivityLog,
+  cloudCreateCompletedOrder,
+  cloudDeleteCommercialTeam,
+  cloudDeleteManagementRecord,
+  cloudDeleteOrder,
+  cloudDeleteUnitExecution,
+  cloudSaveCommissionRule,
+  cloudUpsertCommercialTeam,
+  cloudUpsertManagementRecord,
+  cloudUpsertOrder,
+  cloudUpsertOrderCommercialMeta,
+  cloudUpsertUnitExecution,
+  migrateLocalStateToCloud,
+  subscribeToSharedWorkspace,
+  type CloudAccessRole,
+  type MigrationResult,
+} from './utils/cloudSync';
+import { CloudSyncButton } from './components/CloudSyncButton';
 
 const STORAGE_KEY = 'kartonyar_production_order_planning_v1';
 const MANAGEMENT_STORAGE_KEY = 'kartonyar_planning_management_v1';
@@ -89,6 +131,9 @@ const UNIT_EXECUTIONS_STORAGE_KEY = 'kartonyar_unit_executions_v1';
 const COMPLETED_ORDERS_STORAGE_KEY = 'kartonyar_completed_orders_v1';
 const BACKUP_SNAPSHOTS_STORAGE_KEY = 'kartonyar_backup_snapshots_v1';
 const ACTIVITY_LOGS_STORAGE_KEY = 'kartonyar_activity_logs_v1';
+const COMMERCIAL_TEAMS_STORAGE_KEY = 'kartonyar_commercial_teams_v1';
+const COMMISSION_RULE_STORAGE_KEY = 'kartonyar_commission_rule_v1';
+const ORDER_COMMERCIAL_META_STORAGE_KEY = 'kartonyar_order_commercial_meta_v1';
 
 interface PersistedState {
   records: ProductionPlanRecord[];
@@ -179,6 +224,48 @@ function loadActivityLogs(): ActivityLogEntry[] {
   }
 }
 
+function loadCommercialTeams(): CommercialTeam[] {
+  try {
+    const raw = window.localStorage.getItem(COMMERCIAL_TEAMS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(isValidCommercialTeam);
+  } catch {
+    return [];
+  }
+}
+
+function loadCommissionRule(): CommissionRuleConfig {
+  try {
+    const raw = window.localStorage.getItem(COMMISSION_RULE_STORAGE_KEY);
+    if (!raw) return createDefaultCommissionRule();
+    const parsed = JSON.parse(raw);
+    return isValidCommissionRule(parsed) ? parsed : createDefaultCommissionRule();
+  } catch {
+    return createDefaultCommissionRule();
+  }
+}
+
+function loadOrderCommercialMeta(): OrderCommercialMetaMap {
+  try {
+    const raw = window.localStorage.getItem(ORDER_COMMERCIAL_META_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const safe: OrderCommercialMetaMap = {};
+    for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+      if (val && typeof val === 'object' && !Array.isArray(val)) {
+        safe[key] = val as OrderCommercialMeta;
+      }
+    }
+    return safe;
+  } catch {
+    return {};
+  }
+}
+
 function bootstrapWorkflowState() {
   const persisted = loadPersistedState();
   const mgmt = loadManagementRecords();
@@ -262,6 +349,15 @@ export default function App() {
   const [activityLogs, setActivityLogs] = React.useState<ActivityLogEntry[]>(() =>
     loadActivityLogs()
   );
+  const [commercialTeams, setCommercialTeams] = React.useState<CommercialTeam[]>(() =>
+    loadCommercialTeams()
+  );
+  const [commissionRule, setCommissionRule] = React.useState<CommissionRuleConfig>(() =>
+    loadCommissionRule()
+  );
+  const [orderCommercialMeta, setOrderCommercialMeta] = React.useState<OrderCommercialMetaMap>(
+    () => loadOrderCommercialMeta()
+  );
   const [seenSidebarItems, setSeenSidebarItems] = React.useState<SeenSidebarItemsByUser>(() =>
     loadSeenSidebarItems()
   );
@@ -279,11 +375,219 @@ export default function App() {
   const [toastMessage, setToastMessage] = React.useState<string | null>(null);
   const toastTimerRef = React.useRef<number | null>(null);
 
+  // Firebase Cloud Sync state (Google Sign-In + shared Firestore database)
+  const [firebaseAuthReady, setFirebaseAuthReady] = React.useState(false);
+  const [firebaseUser, setFirebaseUser] = React.useState<FirebaseUser | null>(null);
+  const [cloudAccess, setCloudAccess] = React.useState<CloudAccessRole>('none');
+  const [cloudSyncing, setCloudSyncing] = React.useState(false);
+  const cloudConnected = cloudAccess === 'admin' || cloudAccess === 'member';
+  const cloudConnectedRef = React.useRef(false);
+  cloudConnectedRef.current = cloudConnected;
+  const cloudEmptyPromptShownRef = React.useRef(false);
+
   const showToast = React.useCallback((message: string) => {
     setToastMessage(message);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 3200);
   }, []);
+
+  const syncWrite = React.useCallback(
+    (task: Promise<void>) => {
+      if (!cloudConnectedRef.current) return;
+      task.catch((err) => {
+        showToast(
+          isQuotaExceededError(err)
+            ? 'سهمیه روزانه دیتابیس ابری پر شده است. تغییرات فعلاً فقط محلی ذخیره شدند.'
+            : 'خطا در همگام‌سازی تغییر با دیتابیس ابری.'
+        );
+      });
+    },
+    [showToast]
+  );
+
+  React.useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      if (!user) {
+        clearKnownCloudCache();
+        setCloudAccess('none');
+        setFirebaseAuthReady(true);
+        cloudEmptyPromptShownRef.current = false;
+        return;
+      }
+      setCloudSyncing(true);
+      try {
+        const role = await checkCloudAccess(user);
+        setCloudAccess(role);
+      } catch {
+        setCloudAccess('unauthorized');
+      } finally {
+        setCloudSyncing(false);
+        setFirebaseAuthReady(true);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  React.useEffect(() => {
+    if (!firebaseAuthReady || !cloudConnected) return;
+    setCloudSyncing(true);
+    let initialLoaded = false;
+
+    const unsubscribe = subscribeToSharedWorkspace({
+      onUpdate: (patch) => {
+        const isAllEmptyPatch =
+          (patch.records?.length ?? 0) === 0 &&
+          (patch.managementRecords?.length ?? 0) === 0 &&
+          Object.keys(patch.unitExecutions ?? {}).length === 0 &&
+          (patch.completedOrders?.length ?? 0) === 0 &&
+          (patch.commercialTeams?.length ?? 0) === 0 &&
+          Object.keys(patch.orderCommercialMeta ?? {}).length === 0 &&
+          !patch.commissionRule;
+
+        if (!initialLoaded) {
+          initialLoaded = true;
+          setCloudSyncing(false);
+          if (isAllEmptyPatch && !cloudEmptyPromptShownRef.current) {
+            cloudEmptyPromptShownRef.current = true;
+          }
+        }
+
+        if (patch.records !== undefined) {
+          setRecords((prev) =>
+            patch.records!.length === 0 && prev.length > 0 && cloudEmptyPromptShownRef.current
+              ? prev
+              : patch.records!
+          );
+          if (patch.records.length > 0) cloudEmptyPromptShownRef.current = false;
+        }
+        if (patch.managementRecords !== undefined) {
+          setManagementRecords((prev) =>
+            patch.managementRecords!.length === 0 &&
+            prev.length > 0 &&
+            cloudEmptyPromptShownRef.current
+              ? prev
+              : patch.managementRecords!
+          );
+          if (patch.managementRecords.length > 0) cloudEmptyPromptShownRef.current = false;
+        }
+        if (patch.unitExecutions !== undefined) {
+          setUnitExecutions((prev) =>
+            Object.keys(patch.unitExecutions!).length === 0 &&
+            Object.keys(prev).length > 0 &&
+            cloudEmptyPromptShownRef.current
+              ? prev
+              : patch.unitExecutions!
+          );
+          if (Object.keys(patch.unitExecutions).length > 0) {
+            cloudEmptyPromptShownRef.current = false;
+          }
+        }
+        if (patch.completedOrders !== undefined) {
+          setCompletedOrders((prev) =>
+            patch.completedOrders!.length === 0 &&
+            prev.length > 0 &&
+            cloudEmptyPromptShownRef.current
+              ? prev
+              : patch.completedOrders!
+          );
+          if (patch.completedOrders.length > 0) cloudEmptyPromptShownRef.current = false;
+        }
+        if (patch.commercialTeams !== undefined) {
+          setCommercialTeams((prev) =>
+            patch.commercialTeams!.length === 0 &&
+            prev.length > 0 &&
+            cloudEmptyPromptShownRef.current
+              ? prev
+              : patch.commercialTeams!
+          );
+          if (patch.commercialTeams.length > 0) cloudEmptyPromptShownRef.current = false;
+        }
+        if (patch.commissionRule !== undefined) {
+          cloudEmptyPromptShownRef.current = false;
+          setCommissionRule(patch.commissionRule);
+        }
+        if (patch.orderCommercialMeta !== undefined) {
+          setOrderCommercialMeta((prev) =>
+            Object.keys(patch.orderCommercialMeta!).length === 0 &&
+            Object.keys(prev).length > 0 &&
+            cloudEmptyPromptShownRef.current
+              ? prev
+              : patch.orderCommercialMeta!
+          );
+          if (Object.keys(patch.orderCommercialMeta).length > 0) {
+            cloudEmptyPromptShownRef.current = false;
+          }
+        }
+        if (patch.activityLogs !== undefined && patch.activityLogs.length > 0) {
+          setActivityLogs(patch.activityLogs);
+        }
+      },
+      onError: (msg) => {
+        setCloudSyncing(false);
+        showToast(msg);
+      },
+    });
+
+    return () => {
+      unsubscribe();
+      setCloudSyncing(false);
+    };
+  }, [firebaseAuthReady, cloudConnected, showToast]);
+
+  const handleSignInGoogle = React.useCallback(async (): Promise<{
+    ok: boolean;
+    error?: string;
+  }> => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+      showToast('اتصال حساب گوگل برقرار شد.');
+      return { ok: true };
+    } catch (err) {
+      const code = (err as { code?: string })?.code ?? '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return { ok: false };
+      }
+      return {
+        ok: false,
+        error: 'ورود با گوگل انجام نشد. لطفاً اجازه باز شدن پنجره ورود را بدهید و دوباره تلاش کنید.',
+      };
+    }
+  }, [showToast]);
+
+  const handleSignOutGoogle = React.useCallback(async () => {
+    await signOut(auth);
+    clearKnownCloudCache();
+    setCloudAccess('none');
+    cloudEmptyPromptShownRef.current = false;
+    showToast('اتصال ابری قطع شد. داده‌های محلی همچنان روی این مرورگر حفظ شده‌اند.');
+  }, [showToast]);
+
+  const handleMigrateLocalToCloud = React.useCallback(async (): Promise<MigrationResult> => {
+    const res = await migrateLocalStateToCloud({
+      records,
+      managementRecords,
+      unitExecutions,
+      completedOrders,
+      commercialTeams,
+      commissionRule,
+      orderCommercialMeta,
+      activityLogs,
+    });
+    if (res.uploaded > 0) {
+      cloudEmptyPromptShownRef.current = false;
+    }
+    return res;
+  }, [
+    records,
+    managementRecords,
+    unitExecutions,
+    completedOrders,
+    commercialTeams,
+    commissionRule,
+    orderCommercialMeta,
+    activityLogs,
+  ]);
 
   const recordActivity = React.useCallback(
     (params: {
@@ -305,6 +609,11 @@ export default function App() {
         actor: params.actorOverride !== undefined ? params.actorOverride : currentUser,
       });
       setActivityLogs((prev) => prependActivityLog(prev, entry));
+      if (cloudConnectedRef.current) {
+        void cloudAppendActivityLog(entry).catch(() => {
+          // Keep local log without interrupting user actions
+        });
+      }
     },
     [currentUser]
   );
@@ -711,6 +1020,33 @@ export default function App() {
   }, [activityLogs]);
 
   React.useEffect(() => {
+    try {
+      window.localStorage.setItem(COMMERCIAL_TEAMS_STORAGE_KEY, JSON.stringify(commercialTeams));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [commercialTeams]);
+
+  React.useEffect(() => {
+    try {
+      window.localStorage.setItem(COMMISSION_RULE_STORAGE_KEY, JSON.stringify(commissionRule));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [commissionRule]);
+
+  React.useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        ORDER_COMMERCIAL_META_STORAGE_KEY,
+        JSON.stringify(orderCommercialMeta)
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [orderCommercialMeta]);
+
+  React.useEffect(() => {
     saveSeenSidebarItems(seenSidebarItems);
   }, [seenSidebarItems]);
 
@@ -824,6 +1160,7 @@ export default function App() {
       setRecords((prev) =>
         prev.map((item) => (item.id === editingRecordId ? newRecord : item))
       );
+      syncWrite(cloudUpsertOrder(newRecord));
       recordActivity({
         category: 'commercial',
         sectionLabel: 'بازرگانی / برنامه ریزی تولید',
@@ -837,6 +1174,7 @@ export default function App() {
       );
     } else {
       setRecords((prev) => [newRecord, ...prev]);
+      syncWrite(cloudUpsertOrder(newRecord));
       recordActivity({
         category: 'commercial',
         sectionLabel: 'بازرگانی / برنامه ریزی تولید',
@@ -874,6 +1212,7 @@ export default function App() {
   const handleDeleteRecord = (recordId: string) => {
     const targetRecord = records.find((item) => item.id === recordId);
     setRecords((prev) => prev.filter((item) => item.id !== recordId));
+    syncWrite(cloudDeleteOrder(recordId));
     if (editingRecordId === recordId) {
       setEditingRecordId(null);
       setDraft(createEmptyDraft());
@@ -904,33 +1243,29 @@ export default function App() {
     const mm = String(now.getMinutes()).padStart(2, '0');
     const timeFa = toPersianDigits(`${hh}:${mm}`);
     const existingRecord = managementRecords.find((item) => item.orderId === order.id);
+    const updatedMgmtRecord: PlanningManagementRecord = existingRecord
+      ? {
+          ...existingRecord,
+          orderSnapshot: order,
+          stage,
+          selectedMachines: [...selectedMachines],
+          updatedAt: `۱۴۰۵/۰۹/۱۵ - ${timeFa}`,
+        }
+      : {
+          id: `mgmt-${Date.now()}`,
+          orderId: order.id,
+          orderSnapshot: order,
+          stage,
+          selectedMachines: [...selectedMachines],
+          updatedAt: `۱۴۰۵/۰۹/۱۵ - ${timeFa}`,
+        };
 
-    setManagementRecords((prev) => {
-      const existing = prev.find((item) => item.orderId === order.id);
-      if (existing) {
-        return prev.map((item) =>
-          item.orderId === order.id
-            ? {
-                ...item,
-                orderSnapshot: order,
-                stage,
-                selectedMachines: [...selectedMachines],
-                updatedAt: `۱۴۰۵/۰۹/۱۵ - ${timeFa}`,
-              }
-            : item
-        );
-      }
-
-      const nextRecord: PlanningManagementRecord = {
-        id: `mgmt-${Date.now()}`,
-        orderId: order.id,
-        orderSnapshot: order,
-        stage,
-        selectedMachines: [...selectedMachines],
-        updatedAt: `۱۴۰۵/۰۹/۱۵ - ${timeFa}`,
-      };
-      return [nextRecord, ...prev];
-    });
+    setManagementRecords((prev) =>
+      existingRecord
+        ? prev.map((item) => (item.orderId === order.id ? updatedMgmtRecord : item))
+        : [updatedMgmtRecord, ...prev]
+    );
+    syncWrite(cloudUpsertManagementRecord(updatedMgmtRecord));
 
     const productCodeFa = toPersianDigits(order.pdfData.headerSpecs.productCode);
     const machinesLabel = selectedMachines.join('، ');
@@ -964,6 +1299,9 @@ export default function App() {
 
   const handleQuickUpdateManagementStage = (recordId: string, nextStage: ProductionStage) => {
     const targetRecord = managementRecords.find((item) => item.id === recordId);
+    const updatedRecord = targetRecord
+      ? { ...targetRecord, stage: nextStage, updatedAt: 'به‌روزرسانی موقعیت' }
+      : null;
     setManagementRecords((prev) =>
       prev.map((item) =>
         item.id === recordId
@@ -971,6 +1309,9 @@ export default function App() {
           : item
       )
     );
+    if (updatedRecord) {
+      syncWrite(cloudUpsertManagementRecord(updatedRecord));
+    }
     recordActivity({
       category: 'planning',
       sectionLabel: 'برنامه ریزی / مدیریت برنامه ریزی',
@@ -993,6 +1334,7 @@ export default function App() {
   const handleDeleteManagementRecord = (recordId: string) => {
     const targetRecord = managementRecords.find((item) => item.id === recordId);
     setManagementRecords((prev) => prev.filter((item) => item.id !== recordId));
+    syncWrite(cloudDeleteManagementRecord(recordId));
     recordActivity({
       category: 'planning',
       sectionLabel: 'برنامه ریزی / مدیریت برنامه ریزی',
@@ -1023,22 +1365,22 @@ export default function App() {
     const timestamp = getCurrentTimeFa();
     const productCodeFa = toPersianDigits(record.orderSnapshot.pdfData.headerSpecs.productCode);
     const customerName = record.orderSnapshot.pdfData.headerSpecs.customerName;
+    const nextExec = {
+      ...unitExecutions[record.orderId],
+      sheet: { ...execution, updatedAt: timestamp },
+    };
     setUnitExecutions((prev) => ({
       ...prev,
-      [record.orderId]: {
-        ...prev[record.orderId],
-        sheet: { ...execution, updatedAt: timestamp },
-      },
+      [record.orderId]: nextExec,
     }));
+    syncWrite(cloudUpsertUnitExecution(record.orderId, nextExec));
 
     if (advanceToCarton) {
+      const nextMgmt = { ...record, stage: 'کارتن سازی' as const, updatedAt: timestamp };
       setManagementRecords((prev) =>
-        prev.map((item) =>
-          item.id === record.id
-            ? { ...item, stage: 'کارتن سازی', updatedAt: timestamp }
-            : item
-        )
+        prev.map((item) => (item.id === record.id ? nextMgmt : item))
       );
+      syncWrite(cloudUpsertManagementRecord(nextMgmt));
       recordActivity({
         category: 'sheet',
         sectionLabel: 'ورق سازی / مدیریت ورق سازی',
@@ -1069,22 +1411,22 @@ export default function App() {
     const timestamp = getCurrentTimeFa();
     const productCodeFa = toPersianDigits(record.orderSnapshot.pdfData.headerSpecs.productCode);
     const customerName = record.orderSnapshot.pdfData.headerSpecs.customerName;
+    const nextExec = {
+      ...unitExecutions[record.orderId],
+      carton: { ...execution, updatedAt: timestamp },
+    };
     setUnitExecutions((prev) => ({
       ...prev,
-      [record.orderId]: {
-        ...prev[record.orderId],
-        carton: { ...execution, updatedAt: timestamp },
-      },
+      [record.orderId]: nextExec,
     }));
+    syncWrite(cloudUpsertUnitExecution(record.orderId, nextExec));
 
     if (advanceToCommercialApproval) {
+      const nextMgmt = { ...record, stage: 'تاییدیه بازرگانی' as const, updatedAt: timestamp };
       setManagementRecords((prev) =>
-        prev.map((item) =>
-          item.id === record.id
-            ? { ...item, stage: 'تاییدیه بازرگانی', updatedAt: timestamp }
-            : item
-        )
+        prev.map((item) => (item.id === record.id ? nextMgmt : item))
       );
+      syncWrite(cloudUpsertManagementRecord(nextMgmt));
       recordActivity({
         category: 'carton',
         sectionLabel: 'کارتن سازی / مدیریت کارتن سازی',
@@ -1117,22 +1459,22 @@ export default function App() {
     const timestamp = getCurrentTimeFa();
     const productCodeFa = toPersianDigits(record.orderSnapshot.pdfData.headerSpecs.productCode);
     const customerName = record.orderSnapshot.pdfData.headerSpecs.customerName;
+    const nextExec = {
+      ...unitExecutions[record.orderId],
+      commercialApproval: { ...execution, updatedAt: timestamp },
+    };
     setUnitExecutions((prev) => ({
       ...prev,
-      [record.orderId]: {
-        ...prev[record.orderId],
-        commercialApproval: { ...execution, updatedAt: timestamp },
-      },
+      [record.orderId]: nextExec,
     }));
+    syncWrite(cloudUpsertUnitExecution(record.orderId, nextExec));
 
     if (action === 'approve_to_shipping') {
+      const nextMgmt = { ...record, stage: 'ارسال' as const, updatedAt: timestamp };
       setManagementRecords((prev) =>
-        prev.map((item) =>
-          item.id === record.id
-            ? { ...item, stage: 'ارسال', updatedAt: timestamp }
-            : item
-        )
+        prev.map((item) => (item.id === record.id ? nextMgmt : item))
       );
+      syncWrite(cloudUpsertManagementRecord(nextMgmt));
       recordActivity({
         category: 'approval',
         sectionLabel: 'بازرگانی / تاییدیه سفارش',
@@ -1143,13 +1485,11 @@ export default function App() {
       });
       showToast('تاییدیه نهایی ارسال صادر شد و سفارش جهت ارسال بار به واحد «ارسال» منتقل گردید.');
     } else if (action === 'return_to_carton') {
+      const nextMgmt = { ...record, stage: 'کارتن سازی' as const, updatedAt: timestamp };
       setManagementRecords((prev) =>
-        prev.map((item) =>
-          item.id === record.id
-            ? { ...item, stage: 'کارتن سازی', updatedAt: timestamp }
-            : item
-        )
+        prev.map((item) => (item.id === record.id ? nextMgmt : item))
       );
+      syncWrite(cloudUpsertManagementRecord(nextMgmt));
       recordActivity({
         category: 'approval',
         sectionLabel: 'بازرگانی / تاییدیه سفارش',
@@ -1213,6 +1553,10 @@ export default function App() {
         delete next[record.orderId];
         return next;
       });
+      syncWrite(cloudCreateCompletedOrder(archivedRecord));
+      syncWrite(cloudDeleteOrder(record.orderId));
+      syncWrite(cloudDeleteManagementRecord(record.id));
+      syncWrite(cloudDeleteUnitExecution(record.orderId));
 
       if (editingRecordId === record.orderId) {
         setEditingRecordId(null);
@@ -1239,13 +1583,15 @@ export default function App() {
     }
 
     const productCodeFa = toPersianDigits(record.orderSnapshot.pdfData.headerSpecs.productCode);
+    const nextExec = {
+      ...unitExecutions[record.orderId],
+      shipping: finalShipping,
+    };
     setUnitExecutions((prev) => ({
       ...prev,
-      [record.orderId]: {
-        ...prev[record.orderId],
-        shipping: finalShipping,
-      },
+      [record.orderId]: nextExec,
     }));
+    syncWrite(cloudUpsertUnitExecution(record.orderId, nextExec));
     recordActivity({
       category: 'shipping',
       sectionLabel: 'ارسال / مدیریت ارسال',
@@ -1255,6 +1601,135 @@ export default function App() {
       description: `مشتری «${record.orderSnapshot.pdfData.headerSpecs.customerName}» — وضعیت: «${execution.status}»، راننده: ${execution.driverName}، بارنامه: ${toPersianDigits(execution.waybillNumber)}، تعداد: ${toPersianDigits(execution.shippedQty)}.`,
     });
     showToast('اطلاعات ارسال و بارگیری ذخیره شد.');
+  };
+
+  const unifiedCommercialOrders = React.useMemo(
+    () =>
+      buildUnifiedCommercialOrders({
+        records,
+        managementRecords,
+        completedOrders,
+        teams: commercialTeams,
+        metaMap: orderCommercialMeta,
+        rule: commissionRule,
+      }),
+    [records, managementRecords, completedOrders, commercialTeams, orderCommercialMeta, commissionRule]
+  );
+
+  const handleSaveCommercialTeam = (
+    team: Omit<CommercialTeam, 'createdAt' | 'updatedAt'>,
+    isEdit: boolean
+  ) => {
+    const timestamp = getCurrentTimeFa();
+    const existingTeam = commercialTeams.find((item) => item.id === team.id);
+    const savedTeam: CommercialTeam = isEdit && existingTeam
+      ? { ...existingTeam, ...team, updatedAt: timestamp }
+      : { ...team, createdAt: timestamp, updatedAt: timestamp };
+    setCommercialTeams((prev) =>
+      isEdit
+        ? prev.map((item) => (item.id === team.id ? savedTeam : item))
+        : [savedTeam, ...prev]
+    );
+    syncWrite(cloudUpsertCommercialTeam(savedTeam));
+    recordActivity({
+      category: 'commercial_management',
+      sectionLabel: 'مدیریت بازرگانی / تیم‌بندی بازرگانی',
+      actionType: isEdit ? 'update' : 'create',
+      actionTitle: isEdit ? 'ویرایش تیم بازرگانی' : 'ایجاد تیم بازرگانی جدید',
+      entityLabel: team.name,
+      description: `${isEdit ? 'ویرایش' : 'ایجاد'} تیم «${team.name}» با ${toPersianDigits(team.members.length)} عضو (${team.isActive ? 'فعال' : 'غیرفعال'}).`,
+    });
+    showToast(
+      isEdit
+        ? `تیم بازرگانی «${team.name}» به‌روزرسانی شد.`
+        : `تیم بازرگانی «${team.name}» با موفقیت ایجاد شد.`
+    );
+  };
+
+  const handleDeleteCommercialTeam = (teamId: string) => {
+    const target = commercialTeams.find((item) => item.id === teamId);
+    const affectedMetas: OrderCommercialMeta[] = [];
+    setCommercialTeams((prev) => prev.filter((item) => item.id !== teamId));
+    setOrderCommercialMeta((prev) => {
+      const next: OrderCommercialMetaMap = {};
+      for (const [key, val] of Object.entries(prev)) {
+        if (val.teamId === teamId) {
+          const cleared: OrderCommercialMeta = { ...val, teamId: '', repMemberId: undefined };
+          next[key] = cleared;
+          affectedMetas.push(cleared);
+        } else {
+          next[key] = val;
+        }
+      }
+      return next;
+    });
+    syncWrite(cloudDeleteCommercialTeam(teamId));
+    for (const clearedMeta of affectedMetas) {
+      syncWrite(cloudUpsertOrderCommercialMeta(clearedMeta));
+    }
+    recordActivity({
+      category: 'commercial_management',
+      sectionLabel: 'مدیریت بازرگانی / تیم‌بندی بازرگانی',
+      actionType: 'delete',
+      actionTitle: 'حذف تیم بازرگانی',
+      entityLabel: target?.name ?? teamId,
+      description: target
+        ? `تیم بازرگانی «${target.name}» حذف شد.`
+        : 'یک تیم بازرگانی از سامانه حذف شد.',
+    });
+    showToast('تیم بازرگانی مورد نظر حذف شد.');
+  };
+
+  const handleSaveCommissionRule = (nextRule: CommissionRuleConfig) => {
+    const timestamp = getCurrentTimeFa();
+    const savedRule = { ...nextRule, updatedAt: timestamp };
+    setCommissionRule(savedRule);
+    syncWrite(cloudSaveCommissionRule(savedRule));
+    const baseLabel =
+      nextRule.calculationBase === 'amount'
+        ? 'مبلغ سفارش'
+        : nextRule.calculationBase === 'area_m2'
+          ? 'متراژ ورق'
+          : 'تیراژ کارتن';
+    const modeLabel = nextRule.mode === 'flat' ? 'نرخ ثابت' : 'پله‌ای';
+    recordActivity({
+      category: 'commercial_management',
+      sectionLabel: 'مدیریت بازرگانی / قوانین و محاسبه پورسانت',
+      actionType: 'update',
+      actionTitle: 'به‌روزرسانی قوانین پورسانت',
+      entityLabel: `${baseLabel} / ${modeLabel}`,
+      description: `مبنای محاسبه: ${baseLabel}، روش: ${modeLabel}، پاداش سرپرست: ${toPersianDigits(nextRule.teamLeadBonusPercent)}٪.`,
+    });
+    showToast('قوانین و فرمول محاسبه پورسانت ذخیره و اعمال شد.');
+  };
+
+  const handleSaveOrderCommercialMeta = (
+    orderId: string,
+    meta: Omit<OrderCommercialMeta, 'orderId' | 'updatedAt'>
+  ) => {
+    const timestamp = getCurrentTimeFa();
+    const orderInfo = unifiedCommercialOrders.find((o) => o.orderId === orderId);
+    const team = meta.teamId ? commercialTeams.find((t) => t.id === meta.teamId) : undefined;
+    const savedMeta: OrderCommercialMeta = {
+      orderId,
+      ...meta,
+      updatedAt: timestamp,
+    };
+    setOrderCommercialMeta((prev) => ({
+      ...prev,
+      [orderId]: savedMeta,
+    }));
+    syncWrite(cloudUpsertOrderCommercialMeta(savedMeta));
+    const productCodeFa = orderInfo ? toPersianDigits(orderInfo.productCode) : orderId;
+    recordActivity({
+      category: 'commercial_management',
+      sectionLabel: 'مدیریت بازرگانی / قوانین و محاسبه پورسانت',
+      actionType: 'update',
+      actionTitle: 'تخصیص تیم و مبلغ سفارش',
+      entityLabel: `کد ${productCodeFa}`,
+      description: `تیم: ${team?.name ?? 'بدون تیم'}، کارشناس: ${meta.repName || '-'}، مبلغ ثبت‌شده: ${formatTomanFa(meta.orderAmountToman)}.`,
+    });
+    showToast(`تخصیص تجاری سفارش ${productCodeFa} ذخیره شد.`);
   };
 
   const buildCurrentBackupPayload = async (note?: string): Promise<SiteBackupPayload> => {
@@ -1274,6 +1749,9 @@ export default function App() {
       completedOrders,
       members: activeMembers,
       activityLogs,
+      commercialTeams,
+      commissionRule,
+      orderCommercialMeta,
       darkMode,
       createdBy: {
         username: currentUser?.username ?? 'admin',
@@ -1383,6 +1861,16 @@ export default function App() {
       setActivityLogs((prev) => prependActivityLog(prev, restoreLogEntry));
     }
 
+    if (Array.isArray(payload.data.commercialTeams)) {
+      setCommercialTeams(payload.data.commercialTeams.filter(isValidCommercialTeam));
+    }
+    if (payload.data.commissionRule && isValidCommissionRule(payload.data.commissionRule)) {
+      setCommissionRule(payload.data.commissionRule);
+    }
+    if (payload.data.orderCommercialMeta && typeof payload.data.orderCommercialMeta === 'object') {
+      setOrderCommercialMeta(payload.data.orderCommercialMeta);
+    }
+
     // 3. Safely sync existing member profiles/permissions without touching passwords
     let memberWarning: string | undefined;
     if (payload.data.members.length > 0) {
@@ -1465,8 +1953,21 @@ export default function App() {
         completedOrders,
         members,
         activityLogs,
+        commercialTeams,
+        commissionRule,
+        orderCommercialMeta,
       }),
-    [records, managementRecords, unitExecutions, completedOrders, members, activityLogs]
+    [
+      records,
+      managementRecords,
+      unitExecutions,
+      completedOrders,
+      members,
+      activityLogs,
+      commercialTeams,
+      commissionRule,
+      orderCommercialMeta,
+    ]
   );
 
   const pageItemKeys = React.useMemo<Record<ActiveMenuPage, string[]>>(
@@ -1474,6 +1975,11 @@ export default function App() {
       member_management: members.map((m) => m.id),
       system_backup: backupSnapshots.map((s) => s.id),
       activity_logs: activityLogs.map((l) => l.id),
+      commercial_dashboard: unifiedCommercialOrders.map((o) => `${o.orderId}:${o.statusKind}`),
+      commercial_teams: commercialTeams.map((t) => t.id),
+      commercial_commissions: unifiedCommercialOrders
+        .filter((o) => o.isEligible)
+        .map((o) => o.orderId),
       production_planning: records.map((r) => r.id),
       order_approval: getRecordsForUnitStage(managementRecords, 'تاییدیه بازرگانی').map(
         (r) => `${r.id}:${r.updatedAt}`
@@ -1491,7 +1997,16 @@ export default function App() {
         (r) => `${r.id}:${r.updatedAt}`
       ),
     }),
-    [members, backupSnapshots, activityLogs, records, managementRecords, completedOrders]
+    [
+      members,
+      backupSnapshots,
+      activityLogs,
+      unifiedCommercialOrders,
+      commercialTeams,
+      records,
+      managementRecords,
+      completedOrders,
+    ]
   );
 
   React.useEffect(() => {
@@ -1594,6 +2109,26 @@ export default function App() {
           activePage={activePage}
           currentUser={currentUser}
           onLogout={handleLogout}
+          cloudSyncNode={
+            <CloudSyncButton
+              authReady={firebaseAuthReady}
+              firebaseUser={firebaseUser}
+              cloudAccess={cloudAccess}
+              cloudSyncing={cloudSyncing}
+              localCounts={{
+                orders: records.length,
+                managementRecords: managementRecords.length,
+                unitExecutions: Object.keys(unitExecutions).length,
+                completedOrders: completedOrders.length,
+                commercialTeams: commercialTeams.length,
+                orderCommercialMeta: Object.keys(orderCommercialMeta).length,
+                activityLogs: activityLogs.length,
+              }}
+              onSignInGoogle={handleSignInGoogle}
+              onSignOutGoogle={handleSignOutGoogle}
+              onMigrateLocalToCloud={handleMigrateLocalToCloud}
+            />
+          }
         />
 
         <main className="flex-1 p-4 sm:p-6">
@@ -1629,6 +2164,32 @@ export default function App() {
             />
           ) : activePage === 'activity_logs' ? (
             <ActivityLogsView logs={activityLogs} />
+          ) : activePage === 'commercial_dashboard' ? (
+            <CommercialManagementDashboardView
+              unifiedOrders={unifiedCommercialOrders}
+              teams={commercialTeams}
+              rule={commissionRule}
+              canAccessTeams={hasPagePermission(currentUser, 'commercial_teams')}
+              canAccessCommissions={hasPagePermission(currentUser, 'commercial_commissions')}
+              onNavigateToTeams={() => handleSelectPageSafe('commercial_teams')}
+              onNavigateToCommissions={() => handleSelectPageSafe('commercial_commissions')}
+            />
+          ) : activePage === 'commercial_teams' ? (
+            <CommercialTeamsView
+              teams={commercialTeams}
+              systemMembers={members}
+              currentUser={currentUser}
+              onSaveTeam={handleSaveCommercialTeam}
+              onDeleteTeam={handleDeleteCommercialTeam}
+            />
+          ) : activePage === 'commercial_commissions' ? (
+            <CommercialCommissionsView
+              unifiedOrders={unifiedCommercialOrders}
+              teams={commercialTeams}
+              rule={commissionRule}
+              onSaveRule={handleSaveCommissionRule}
+              onSaveOrderMeta={handleSaveOrderCommercialMeta}
+            />
           ) : activePage === 'planning_dashboard' ? (
             <PlanningDashboardView
               orders={records}

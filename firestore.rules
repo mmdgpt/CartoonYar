@@ -1,0 +1,507 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function emailDocId() {
+      return request.auth.token.email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email.lower() == 'mmdgptt@gmail.com'
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isWorkspaceMember() {
+      return isAdmin() || (
+        isVerified()
+        && exists(/databases/$(database)/documents/workspaceMembers/$(emailDocId()))
+        && get(/databases/$(database)/documents/workspaceMembers/$(emailDocId())).data.isActive == true
+      );
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalBoundedString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidAdminUser(data, docId) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt'])
+        && isValidId(data.uid)
+        && data.uid == docId
+        && isBoundedString(data.email, 3, 160)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidWorkspaceMember(data) {
+      return data.keys().hasAll([
+          'email', 'fullName', 'role', 'isActive', 'addedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'email', 'fullName', 'role', 'isActive', 'addedByUid', 'createdAt', 'updatedAt'
+        ])
+        && isBoundedString(data.email, 3, 160)
+        && isBoundedString(data.fullName, 1, 120)
+        && data.role in ['admin', 'member']
+        && data.isActive is bool
+        && isBoundedString(data.addedByUid, 1, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data, docId) {
+      return data.keys().hasAll([
+          'id', 'sourceFileName', 'extractedAt', 'pdfData', 'customerRequiredDate',
+          'feasibility', 'subOption', 'statusTone', 'coordinationNotes', 'updatedAt',
+          'createdByUid', 'updatedByUid', 'createdAtTs', 'updatedAtTs'
+        ])
+        && data.keys().hasOnly([
+          'id', 'sourceFileName', 'extractedAt', 'pdfData', 'customerRequiredDate',
+          'feasibility', 'subOption', 'statusTone', 'coordinationNotes', 'stage', 'updatedAt',
+          'createdByUid', 'updatedByUid', 'createdAtTs', 'updatedAtTs'
+        ])
+        && data.id == docId
+        && isBoundedString(data.sourceFileName, 0, 240)
+        && isBoundedString(data.extractedAt, 0, 80)
+        && data.pdfData is map
+        && data.pdfData.keys().size() <= 10
+        && data.pdfData.keys().hasAll(['headerSpecs', 'sheetSpecs', 'conversionSpecs', 'packagingAndFooter'])
+        && isBoundedString(data.customerRequiredDate, 0, 60)
+        && data.feasibility in ['can_produce', 'cannot_produce']
+        && isBoundedString(data.subOption, 0, 80)
+        && data.statusTone in ['green', 'amber', 'red']
+        && isBoundedString(data.coordinationNotes, 0, 2000)
+        && (!('stage' in data) || data.stage in ['ورق سازی', 'کارتن سازی', 'تاییدیه بازرگانی', 'ارسال', 'پایان'])
+        && isBoundedString(data.updatedAt, 0, 80)
+        && isBoundedString(data.createdByUid, 1, 128)
+        && isBoundedString(data.updatedByUid, 1, 128)
+        && data.createdAtTs is timestamp
+        && data.updatedAtTs is timestamp;
+    }
+
+    function isValidManagementRecord(data, docId) {
+      return data.keys().hasAll([
+          'id', 'orderId', 'orderSnapshot', 'stage', 'selectedMachines', 'updatedAt',
+          'createdByUid', 'updatedByUid', 'createdAtTs', 'updatedAtTs'
+        ])
+        && data.keys().hasOnly([
+          'id', 'orderId', 'orderSnapshot', 'stage', 'selectedMachines', 'updatedAt',
+          'createdByUid', 'updatedByUid', 'createdAtTs', 'updatedAtTs'
+        ])
+        && data.id == docId
+        && isValidId(data.orderId)
+        && data.orderSnapshot is map
+        && data.orderSnapshot.keys().size() <= 15
+        && data.stage in ['ورق سازی', 'کارتن سازی', 'تاییدیه بازرگانی', 'ارسال', 'پایان']
+        && data.selectedMachines is list
+        && data.selectedMachines.size() <= 30
+        && (data.selectedMachines.size() == 0 || data.selectedMachines[0] is string)
+        && isBoundedString(data.updatedAt, 0, 80)
+        && isBoundedString(data.createdByUid, 1, 128)
+        && isBoundedString(data.updatedByUid, 1, 128)
+        && data.createdAtTs is timestamp
+        && data.updatedAtTs is timestamp;
+    }
+
+    function isValidUnitExecution(data, docId) {
+      return data.keys().hasAll([
+          'orderId', 'createdByUid', 'updatedByUid', 'createdAtTs', 'updatedAtTs'
+        ])
+        && data.keys().hasOnly([
+          'orderId', 'sheet', 'carton', 'commercialApproval', 'shipping',
+          'createdByUid', 'updatedByUid', 'createdAtTs', 'updatedAtTs'
+        ])
+        && data.orderId == docId
+        && (!('sheet' in data) || (data.sheet is map && data.sheet.keys().size() <= 15))
+        && (!('carton' in data) || (data.carton is map && data.carton.keys().size() <= 15))
+        && (!('commercialApproval' in data) || (data.commercialApproval is map && data.commercialApproval.keys().size() <= 15))
+        && (!('shipping' in data) || (data.shipping is map && data.shipping.keys().size() <= 15))
+        && isBoundedString(data.createdByUid, 1, 128)
+        && isBoundedString(data.updatedByUid, 1, 128)
+        && data.createdAtTs is timestamp
+        && data.updatedAtTs is timestamp;
+    }
+
+    function isValidCompletedOrder(data, docId) {
+      return data.keys().hasAll([
+          'id', 'order', 'managementRecord', 'unitExecution', 'completedAt',
+          'createdByUid', 'updatedByUid', 'createdAtTs', 'updatedAtTs'
+        ])
+        && data.keys().hasOnly([
+          'id', 'order', 'managementRecord', 'unitExecution', 'completedAt',
+          'createdByUid', 'updatedByUid', 'createdAtTs', 'updatedAtTs'
+        ])
+        && data.id == docId
+        && data.order is map
+        && data.order.keys().size() <= 15
+        && data.managementRecord is map
+        && data.managementRecord.keys().size() <= 15
+        && data.unitExecution is map
+        && data.unitExecution.keys().size() <= 10
+        && isBoundedString(data.completedAt, 0, 80)
+        && isBoundedString(data.createdByUid, 1, 128)
+        && isBoundedString(data.updatedByUid, 1, 128)
+        && data.createdAtTs is timestamp
+        && data.updatedAtTs is timestamp;
+    }
+
+    function isValidCommercialTeam(data, docId) {
+      return data.keys().hasAll([
+          'id', 'name', 'description', 'isActive', 'members', 'createdAt', 'updatedAt',
+          'createdByUid', 'updatedByUid', 'createdAtTs', 'updatedAtTs'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'description', 'isActive', 'members', 'createdAt', 'updatedAt',
+          'createdByUid', 'updatedByUid', 'createdAtTs', 'updatedAtTs'
+        ])
+        && data.id == docId
+        && isBoundedString(data.name, 1, 120)
+        && isBoundedString(data.description, 0, 500)
+        && data.isActive is bool
+        && data.members is list
+        && data.members.size() <= 50
+        && (data.members.size() == 0 || data.members[0] is map)
+        && isBoundedString(data.createdAt, 0, 80)
+        && isBoundedString(data.updatedAt, 0, 80)
+        && isBoundedString(data.createdByUid, 1, 128)
+        && isBoundedString(data.updatedByUid, 1, 128)
+        && data.createdAtTs is timestamp
+        && data.updatedAtTs is timestamp;
+    }
+
+    function isValidCommissionRule(data) {
+      return data.keys().hasAll([
+          'calculationBase', 'mode', 'bracketMode', 'flatRate', 'tiers',
+          'eligibleOrders', 'splitStrategy', 'teamLeadBonusPercent', 'updatedAt',
+          'createdByUid', 'updatedByUid', 'createdAtTs', 'updatedAtTs'
+        ])
+        && data.keys().hasOnly([
+          'calculationBase', 'mode', 'bracketMode', 'flatRate', 'tiers',
+          'eligibleOrders', 'splitStrategy', 'teamLeadBonusPercent', 'updatedAt',
+          'createdByUid', 'updatedByUid', 'createdAtTs', 'updatedAtTs'
+        ])
+        && data.calculationBase in ['amount', 'area_m2', 'quantity']
+        && data.mode in ['flat', 'tiered']
+        && data.bracketMode in ['whole', 'progressive']
+        && data.flatRate is number
+        && data.flatRate >= 0
+        && data.flatRate <= 1000000000
+        && data.tiers is list
+        && data.tiers.size() <= 20
+        && (data.tiers.size() == 0 || data.tiers[0] is map)
+        && data.eligibleOrders in ['completed_only', 'approved_and_completed', 'all_orders']
+        && data.splitStrategy in ['team_custom_shares', 'equal_split', 'direct_rep']
+        && data.teamLeadBonusPercent is number
+        && data.teamLeadBonusPercent >= 0
+        && data.teamLeadBonusPercent <= 100
+        && isBoundedString(data.updatedAt, 0, 80)
+        && isBoundedString(data.createdByUid, 1, 128)
+        && isBoundedString(data.updatedByUid, 1, 128)
+        && data.createdAtTs is timestamp
+        && data.updatedAtTs is timestamp;
+    }
+
+    function isValidOrderCommercialMeta(data, docId) {
+      return data.keys().hasAll([
+          'orderId', 'teamId', 'orderAmountToman', 'updatedAt',
+          'createdByUid', 'updatedByUid', 'createdAtTs', 'updatedAtTs'
+        ])
+        && data.keys().hasOnly([
+          'orderId', 'teamId', 'repMemberId', 'repName', 'orderAmountToman', 'notes', 'updatedAt',
+          'createdByUid', 'updatedByUid', 'createdAtTs', 'updatedAtTs'
+        ])
+        && data.orderId == docId
+        && isBoundedString(data.teamId, 0, 128)
+        && isOptionalBoundedString(data, 'repMemberId', 128)
+        && isOptionalBoundedString(data, 'repName', 120)
+        && data.orderAmountToman is number
+        && data.orderAmountToman >= 0
+        && data.orderAmountToman <= 100000000000000
+        && isOptionalBoundedString(data, 'notes', 1000)
+        && isBoundedString(data.updatedAt, 0, 80)
+        && isBoundedString(data.createdByUid, 1, 128)
+        && isBoundedString(data.updatedByUid, 1, 128)
+        && data.createdAtTs is timestamp
+        && data.updatedAtTs is timestamp;
+    }
+
+    function isValidActivityLog(data, docId) {
+      return data.keys().hasAll([
+          'id', 'timestampIso', 'timestampFa', 'actorId', 'actorName', 'actorUsername',
+          'actorRole', 'category', 'sectionLabel', 'actionType', 'actionTitle',
+          'description', 'createdByUid', 'createdAtTs'
+        ])
+        && data.keys().hasOnly([
+          'id', 'timestampIso', 'timestampFa', 'actorId', 'actorName', 'actorUsername',
+          'actorRole', 'category', 'sectionLabel', 'actionType', 'actionTitle',
+          'description', 'entityLabel', 'createdByUid', 'createdAtTs'
+        ])
+        && data.id == docId
+        && isBoundedString(data.timestampIso, 1, 60)
+        && isBoundedString(data.timestampFa, 1, 80)
+        && isBoundedString(data.actorId, 1, 128)
+        && isBoundedString(data.actorName, 1, 120)
+        && isBoundedString(data.actorUsername, 1, 80)
+        && data.actorRole in ['admin', 'member']
+        && data.category in [
+          'commercial_management', 'commercial', 'planning', 'sheet',
+          'carton', 'approval', 'shipping', 'members', 'backup', 'auth'
+        ]
+        && isBoundedString(data.sectionLabel, 1, 160)
+        && data.actionType in [
+          'create', 'update', 'delete', 'stage_change',
+          'approve', 'complete', 'backup_restore', 'auth'
+        ]
+        && isBoundedString(data.actionTitle, 1, 160)
+        && isBoundedString(data.description, 1, 1200)
+        && isOptionalBoundedString(data, 'entityLabel', 160)
+        && isBoundedString(data.createdByUid, 1, 128)
+        && data.createdAtTs is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /admins/{uid} {
+      allow get: if isVerified() && isValidId(uid) && (uid == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(uid) && isValidAdminUser(incoming(), uid) && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    match /workspaceMembers/{memberId} {
+      allow get: if isVerified() && isValidId(memberId) && (isAdmin() || memberId == emailDocId());
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(memberId)
+        && isValidWorkspaceMember(incoming())
+        && incoming().addedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(memberId)
+        && isValidWorkspaceMember(incoming())
+        && incoming().addedByUid == existing().addedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'fullName', 'role', 'isActive', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(memberId);
+    }
+
+    match /orders/{orderId} {
+      allow get: if isWorkspaceMember() && isValidId(orderId);
+      allow list: if isWorkspaceMember();
+      allow create: if isWorkspaceMember()
+        && isValidId(orderId)
+        && isValidOrder(incoming(), orderId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().createdAtTs == request.time
+        && incoming().updatedAtTs == request.time;
+      allow update: if isWorkspaceMember()
+        && isValidId(orderId)
+        && isValidOrder(incoming(), orderId)
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAtTs == existing().createdAtTs
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAtTs == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'sourceFileName', 'extractedAt', 'pdfData', 'customerRequiredDate',
+          'feasibility', 'subOption', 'statusTone', 'coordinationNotes', 'stage',
+          'updatedAt', 'updatedByUid', 'updatedAtTs'
+        ]);
+      allow delete: if isWorkspaceMember() && isValidId(orderId);
+    }
+
+    match /managementRecords/{recordId} {
+      allow get: if isWorkspaceMember() && isValidId(recordId);
+      allow list: if isWorkspaceMember();
+      allow create: if isWorkspaceMember()
+        && isValidId(recordId)
+        && isValidManagementRecord(incoming(), recordId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().createdAtTs == request.time
+        && incoming().updatedAtTs == request.time;
+      allow update: if isWorkspaceMember()
+        && isValidId(recordId)
+        && isValidManagementRecord(incoming(), recordId)
+        && incoming().orderId == existing().orderId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAtTs == existing().createdAtTs
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAtTs == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'orderSnapshot', 'stage', 'selectedMachines', 'updatedAt', 'updatedByUid', 'updatedAtTs'
+        ]);
+      allow delete: if isWorkspaceMember() && isValidId(recordId);
+    }
+
+    match /unitExecutions/{orderId} {
+      allow get: if isWorkspaceMember() && isValidId(orderId);
+      allow list: if isWorkspaceMember();
+      allow create: if isWorkspaceMember()
+        && isValidId(orderId)
+        && isValidUnitExecution(incoming(), orderId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().createdAtTs == request.time
+        && incoming().updatedAtTs == request.time;
+      allow update: if isWorkspaceMember()
+        && isValidId(orderId)
+        && isValidUnitExecution(incoming(), orderId)
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAtTs == existing().createdAtTs
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAtTs == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'sheet', 'carton', 'commercialApproval', 'shipping', 'updatedByUid', 'updatedAtTs'
+        ]);
+      allow delete: if isWorkspaceMember() && isValidId(orderId);
+    }
+
+    match /completedOrders/{completedId} {
+      allow get: if isWorkspaceMember() && isValidId(completedId);
+      allow list: if isWorkspaceMember();
+      allow create: if isWorkspaceMember()
+        && isValidId(completedId)
+        && isValidCompletedOrder(incoming(), completedId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().createdAtTs == request.time
+        && incoming().updatedAtTs == request.time;
+      // Terminal archived orders: only admins may modify or delete
+      allow update: if isAdmin()
+        && isValidId(completedId)
+        && isValidCompletedOrder(incoming(), completedId)
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAtTs == existing().createdAtTs
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAtTs == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'order', 'managementRecord', 'unitExecution', 'completedAt', 'updatedByUid', 'updatedAtTs'
+        ]);
+      allow delete: if isAdmin() && isValidId(completedId);
+    }
+
+    match /commercialTeams/{teamId} {
+      allow get: if isWorkspaceMember() && isValidId(teamId);
+      allow list: if isWorkspaceMember();
+      allow create: if isWorkspaceMember()
+        && isValidId(teamId)
+        && isValidCommercialTeam(incoming(), teamId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().createdAtTs == request.time
+        && incoming().updatedAtTs == request.time;
+      allow update: if isWorkspaceMember()
+        && isValidId(teamId)
+        && isValidCommercialTeam(incoming(), teamId)
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAtTs == existing().createdAtTs
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAtTs == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'description', 'isActive', 'members', 'updatedAt', 'updatedByUid', 'updatedAtTs'
+        ]);
+      allow delete: if isWorkspaceMember() && isValidId(teamId);
+    }
+
+    match /appConfig/{configId} {
+      allow get: if isWorkspaceMember() && isValidId(configId);
+      allow list: if false;
+      allow create: if isWorkspaceMember()
+        && configId == 'commissionRule'
+        && isValidCommissionRule(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().createdAtTs == request.time
+        && incoming().updatedAtTs == request.time;
+      allow update: if isWorkspaceMember()
+        && configId == 'commissionRule'
+        && isValidCommissionRule(incoming())
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAtTs == existing().createdAtTs
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAtTs == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'calculationBase', 'mode', 'bracketMode', 'flatRate', 'tiers',
+          'eligibleOrders', 'splitStrategy', 'teamLeadBonusPercent',
+          'updatedAt', 'updatedByUid', 'updatedAtTs'
+        ]);
+      allow delete: if false;
+    }
+
+    match /orderCommercialMeta/{orderId} {
+      allow get: if isWorkspaceMember() && isValidId(orderId);
+      allow list: if isWorkspaceMember();
+      allow create: if isWorkspaceMember()
+        && isValidId(orderId)
+        && isValidOrderCommercialMeta(incoming(), orderId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().createdAtTs == request.time
+        && incoming().updatedAtTs == request.time;
+      allow update: if isWorkspaceMember()
+        && isValidId(orderId)
+        && isValidOrderCommercialMeta(incoming(), orderId)
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAtTs == existing().createdAtTs
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAtTs == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'teamId', 'repMemberId', 'repName', 'orderAmountToman', 'notes',
+          'updatedAt', 'updatedByUid', 'updatedAtTs'
+        ]);
+      allow delete: if isWorkspaceMember() && isValidId(orderId);
+    }
+
+    match /activityLogs/{logId} {
+      allow get: if isWorkspaceMember() && isValidId(logId);
+      allow list: if isWorkspaceMember();
+      allow create: if isWorkspaceMember()
+        && isValidId(logId)
+        && isValidActivityLog(incoming(), logId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAtTs == request.time;
+      // Strict append-only audit trail
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(logId);
+    }
+  }
+}

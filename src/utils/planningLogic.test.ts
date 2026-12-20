@@ -88,6 +88,25 @@ import {
   markPageItemsAsSeen,
   saveSeenSidebarItems,
 } from './sidebarNotifications.ts';
+import {
+  buildUnifiedCommercialOrders,
+  calculateCommissionForValue,
+  computeCommercialAnalytics,
+  createDefaultCommissionRule,
+  formatCommercialPeriodLabel,
+  matchesCommercialDateFilter,
+  normalizeSharesEqually,
+  validateCommercialTeam,
+  validateCommissionRule,
+} from './commercialManagementUtils.ts';
+import {
+  BOOTSTRAP_ADMIN_EMAIL,
+  emailToMemberDocId,
+  isFirebaseDocIdSafe,
+  isValidEmailAddress,
+  sanitizeDocId,
+  stripUndefinedForFirestore,
+} from './cloudSyncHelpers.ts';
 
 describe('Production Order Planning Logic & Exact Excel Coordinate Extraction', () => {
   it('exposes exact 8 options for can_produce and 2 options for cannot_produce', () => {
@@ -472,7 +491,7 @@ describe('Production Order Planning Logic & Exact Excel Coordinate Extraction', 
   });
 
   it('handles first-run admin setup, member RBAC permissions, token revocation, and permission helpers securely', () => {
-    assert.equal(PERMISSION_OPTIONS.length, 11);
+    assert.equal(PERMISSION_OPTIONS.length, 14);
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kartonyar-auth-test-'));
     try {
       const store = new AuthStore(tmpDir);
@@ -1268,6 +1287,9 @@ describe('Production Order Planning Logic & Exact Excel Coordinate Extraction', 
       member_management: ['u1', 'u2'],
       system_backup: [],
       activity_logs: ['l1', 'l2', 'l3'],
+      commercial_dashboard: ['ord1:queued'],
+      commercial_teams: ['t1'],
+      commercial_commissions: [],
       production_planning: ['ord1'],
       order_approval: ['m1:t1'],
       completed_orders: ['c1'],
@@ -1322,5 +1344,380 @@ describe('Production Order Planning Logic & Exact Excel Coordinate Extraction', 
     saveSeenSidebarItems(store, storage);
     const loaded = loadSeenSidebarItems(storage);
     assert.deepEqual(loaded['user-1']?.activity_logs, ['l1', 'l2', 'l3']);
+  });
+
+  it('calculates flat/tiered/progressive commissions, validates teams, computes team/member analytics, and backs up commercial management state', async () => {
+    const defaultRule = createDefaultCommissionRule();
+    assert.deepEqual(validateCommissionRule(defaultRule), []);
+
+    // Flat percent on amount
+    const flatRes = calculateCommissionForValue(200_000_000, {
+      ...defaultRule,
+      calculationBase: 'amount',
+      mode: 'flat',
+      flatRate: 3,
+    });
+    assert.equal(flatRes.commission, 6_000_000);
+    assert.equal(flatRes.appliedRate, 3);
+
+    // Tiered whole bracket on amount (1,000,000,000 >= 500,000,000 -> 2.5%)
+    const wholeRes = calculateCommissionForValue(1_000_000_000, {
+      ...defaultRule,
+      mode: 'tiered',
+      bracketMode: 'whole',
+    });
+    assert.equal(wholeRes.commission, 25_000_000);
+    assert.equal(wholeRes.appliedRate, 2.5);
+
+    // Tiered progressive bracket on amount:
+    // 0..500M @ 1.5% = 7.5M, 500M..1,000M @ 2.5% = 12.5M -> total 20M
+    const progRes = calculateCommissionForValue(1_000_000_000, {
+      ...defaultRule,
+      mode: 'tiered',
+      bracketMode: 'progressive',
+    });
+    assert.equal(progRes.commission, 20_000_000);
+    assert.equal(progRes.appliedRate, 2.5);
+
+    // Area-based flat calculation
+    const areaRes = calculateCommissionForValue(3000, {
+      ...defaultRule,
+      calculationBase: 'area_m2',
+      mode: 'flat',
+      flatRate: 500,
+    });
+    assert.equal(areaRes.commission, 1_500_000);
+
+    // Team share normalization & validation
+    const normalized = normalizeSharesEqually([
+      { id: 'm1', fullName: 'سرپرست الف', role: 'lead', sharePercent: 0 },
+      { id: 'm2', fullName: 'کارشناس ب', role: 'member', sharePercent: 0 },
+      { id: 'm3', fullName: 'کارشناس پ', role: 'member', sharePercent: 0 },
+    ]);
+    const shareSum = normalized.reduce((acc, m) => acc + m.sharePercent, 0);
+    assert.equal(Math.abs(shareSum - 100) <= 0.1, true);
+
+    assert.equal(validateCommercialTeam({ name: '', members: [] }).length, 2);
+    assert.equal(
+      validateCommercialTeam({
+        name: 'تیم فروش الف',
+        members: [
+          { id: 'm1', fullName: 'علی', role: 'lead', sharePercent: 40 },
+          { id: 'm2', fullName: 'سارا', role: 'member', sharePercent: 40 },
+        ],
+      }).length,
+      1
+    );
+
+    const team = {
+      id: 'team-1',
+      name: 'تیم صادرات',
+      description: 'مشتریان صنعتی',
+      isActive: true,
+      members: [
+        { id: 'm1', fullName: 'علی رضایی', username: 'ali', role: 'lead' as const, sharePercent: 60 },
+        { id: 'm2', fullName: 'سارا احمدی', username: 'sara', role: 'member' as const, sharePercent: 40 },
+      ],
+      createdAt: '۱۴۰۵/۰۹/۰۱',
+      updatedAt: '۱۴۰۵/۰۹/۰۱',
+    };
+    assert.deepEqual(validateCommercialTeam(team), []);
+
+    const orderRecord = {
+      id: 'ord-c1',
+      sourceFileName: 'order.xlsx',
+      extractedAt: '۱۴۰۵/۰۹/۰۱',
+      pdfData: {
+        ...SAMPLE_PRODUCTION_ORDER_DATA,
+        headerSpecs: {
+          ...SAMPLE_PRODUCTION_ORDER_DATA.headerSpecs,
+          orderDate: '1405/09/02',
+        },
+      },
+      customerRequiredDate: '۱۴۰۵/۰۹/۱۵',
+      feasibility: 'can_produce' as const,
+      subOption: 'در صف تولید',
+      statusTone: 'green' as const,
+      coordinationNotes: '',
+      updatedAt: '۱۴۰۵/۰۹/۰۲',
+    };
+
+    const completedOrder = {
+      id: 'done-1',
+      completedAt: '۱۴۰۵/۰۹/۱۰',
+      order: orderRecord,
+      managementRecord: {
+        id: 'mgmt-c1',
+        orderId: 'ord-c1',
+        orderSnapshot: orderRecord,
+        stage: 'پایان' as const,
+        selectedMachines: ['ورق سازی'],
+        updatedAt: '۱۴۰۵/۰۹/۱۰',
+      },
+      unitExecution: {},
+    };
+
+    const metaMap = {
+      'ord-c1': {
+        orderId: 'ord-c1',
+        teamId: 'team-1',
+        repMemberId: 'm2',
+        repName: 'سارا احمدی',
+        orderAmountToman: 1_000_000_000,
+        notes: 'تایید مدیر',
+        updatedAt: '۱۴۰۵/۰۹/۱۰',
+      },
+    };
+
+    const customRule = {
+      ...defaultRule,
+      calculationBase: 'amount' as const,
+      mode: 'flat' as const,
+      flatRate: 2,
+      eligibleOrders: 'completed_only' as const,
+      splitStrategy: 'team_custom_shares' as const,
+      teamLeadBonusPercent: 10,
+    };
+
+    const unified = buildUnifiedCommercialOrders({
+      records: [],
+      managementRecords: [],
+      completedOrders: [completedOrder],
+      teams: [team],
+      metaMap,
+      rule: customRule,
+    });
+    assert.equal(unified.length, 1);
+    assert.equal(unified[0]?.isEligible, true);
+
+    const analytics = computeCommercialAnalytics({
+      unifiedOrders: unified,
+      teams: [team],
+      rule: customRule,
+      monthFilter: '1405-09',
+    });
+    // Base team commission: 2% of 1B = 20,000,000; lead bonus: 10% of 20M = 2,000,000; total = 22,000,000
+    assert.equal(analytics.totalCommissionToman, 22_000_000);
+    assert.equal(analytics.teamSummaries[0]?.leadBonusToman, 2_000_000);
+    const ali = analytics.memberLeaderboard.find((m) => m.fullName === 'علی رضایی');
+    const sara = analytics.memberLeaderboard.find((m) => m.fullName === 'سارا احمدی');
+    assert.equal(ali?.totalCommissionToman, 14_000_000); // 12M base + 2M lead bonus
+    assert.equal(sara?.totalCommissionToman, 8_000_000); // 8M base
+
+    // Month filter excluding order gives zero
+    const otherMonthAnalytics = computeCommercialAnalytics({
+      unifiedOrders: unified,
+      teams: [team],
+      rule: customRule,
+      monthFilter: '1405-08',
+    });
+    assert.equal(otherMonthAnalytics.totalCommissionToman, 0);
+
+    // Backup round-trip with commercialTeams, commissionRule, and orderCommercialMeta
+    const backup = await createSiteBackupPayload({
+      records: [],
+      managementRecords: [],
+      unitExecutions: {},
+      completedOrders: [completedOrder],
+      members: [],
+      commercialTeams: [team],
+      commissionRule: customRule,
+      orderCommercialMeta: metaMap,
+      darkMode: false,
+      createdBy: { username: 'admin', fullName: 'مدیر کل' },
+      createdAtFa: '۱۴۰۵/۰۹/۲۰',
+    });
+    const parsed = await parseAndValidateSiteBackupJson(JSON.stringify(backup));
+    assert.equal(parsed.ok, true);
+    if (parsed.ok) {
+      assert.equal(parsed.checksumVerified, true);
+      assert.equal(parsed.payload.data.commercialTeams?.length, 1);
+      assert.equal(parsed.payload.data.commissionRule?.flatRate, 2);
+      assert.equal(parsed.payload.data.orderCommercialMeta?.['ord-c1']?.orderAmountToman, 1_000_000_000);
+    }
+
+    // Multi-team member consolidation (matched by userId/username and normalized fullName)
+    const teamB = {
+      id: 'team-2',
+      name: 'تیم داخلی',
+      description: 'فروش داخلی',
+      isActive: true,
+      members: [
+        { id: 'm1b', fullName: 'علی رضایی', username: 'ali', role: 'member' as const, sharePercent: 50 },
+        { id: 'm3b', fullName: 'مهدي کريمي', role: 'lead' as const, sharePercent: 50 }, // Arabic ي/ك
+      ],
+      createdAt: '۱۴۰۵/۰۹/۰۱',
+      updatedAt: '۱۴۰۵/۰۹/۰۱',
+    };
+    const teamC = {
+      id: 'team-3',
+      name: 'تیم عمده',
+      description: 'مشتریان عمده',
+      isActive: true,
+      members: [
+        { id: 'm3c', fullName: 'مهدی کریمی', role: 'member' as const, sharePercent: 100 }, // Persian ی/ک
+      ],
+      createdAt: '۱۴۰۵/۰۹/۰۱',
+      updatedAt: '۱۴۰۵/۰۹/۰۱',
+    };
+    const order2 = { ...orderRecord, id: 'ord-c2' };
+    const order3 = { ...orderRecord, id: 'ord-c3' };
+    const multiUnified = buildUnifiedCommercialOrders({
+      records: [],
+      managementRecords: [],
+      completedOrders: [
+        completedOrder,
+        {
+          id: 'done-2',
+          completedAt: '۱۴۰۵/۰۹/۱۱',
+          order: order2,
+          managementRecord: {
+            id: 'mgmt-c2',
+            orderId: 'ord-c2',
+            orderSnapshot: order2,
+            stage: 'پایان' as const,
+            selectedMachines: ['ورق سازی'],
+            updatedAt: '۱۴۰۵/۰۹/۱۱',
+          },
+          unitExecution: {},
+        },
+        {
+          id: 'done-3',
+          completedAt: '۱۴۰۵/۰۹/۱۲',
+          order: order3,
+          managementRecord: {
+            id: 'mgmt-c3',
+            orderId: 'ord-c3',
+            orderSnapshot: order3,
+            stage: 'پایان' as const,
+            selectedMachines: ['ورق سازی'],
+            updatedAt: '۱۴۰۵/۰۹/۱۲',
+          },
+          unitExecution: {},
+        },
+      ],
+      teams: [team, teamB, teamC],
+      metaMap: {
+        ...metaMap,
+        'ord-c2': {
+          orderId: 'ord-c2',
+          teamId: 'team-2',
+          repMemberId: 'm1b',
+          repName: 'علی رضایی',
+          orderAmountToman: 500_000_000,
+          updatedAt: '۱۴۰۵/۰۹/۱۱',
+        },
+        'ord-c3': {
+          orderId: 'ord-c3',
+          teamId: 'team-3',
+          repMemberId: 'm3c',
+          repName: 'مهدی کریمی',
+          orderAmountToman: 200_000_000,
+          updatedAt: '۱۴۰۵/۰۹/۱۲',
+        },
+      },
+      rule: customRule,
+    });
+
+    const multiAnalytics = computeCommercialAnalytics({
+      unifiedOrders: multiUnified,
+      teams: [team, teamB, teamC],
+      rule: customRule,
+    });
+
+    // Unique persons: علی رضایی (team-1 + team-2), سارا احمدی (team-1), مهدی کریمی (team-2 + team-3) => 3 rows
+    assert.equal(multiAnalytics.memberLeaderboard.length, 3);
+
+    const consolidatedAli = multiAnalytics.memberLeaderboard.find((m) => m.username === 'ali');
+    assert.equal(consolidatedAli?.teamCount, 2);
+    assert.equal(consolidatedAli?.teamBreakdown.length, 2);
+    // team-1: 12M base + 2M lead bonus = 14M; team-2: 2% of 500M = 10M * 50% = 5M => total 19M
+    assert.equal(consolidatedAli?.baseCommissionToman, 17_000_000);
+    assert.equal(consolidatedAli?.leadBonusToman, 2_000_000);
+    assert.equal(consolidatedAli?.totalCommissionToman, 19_000_000);
+    assert.equal(consolidatedAli?.directOrdersCount, 1);
+    assert.equal(consolidatedAli?.directSalesToman, 500_000_000);
+
+    const consolidatedMehdi = multiAnalytics.memberLeaderboard.find(
+      (m) => m.fullName.includes('مهد')
+    );
+    assert.equal(consolidatedMehdi?.teamCount, 2);
+    // team-2: 5M base + 1M lead bonus (10% of 10M) = 6M; team-3: 2% of 200M = 4M => total 10M
+    assert.equal(consolidatedMehdi?.baseCommissionToman, 9_000_000);
+    assert.equal(consolidatedMehdi?.leadBonusToman, 1_000_000);
+    assert.equal(consolidatedMehdi?.totalCommissionToman, 10_000_000);
+
+    // Date range filtering (inclusive, reversed-safe, single-sided, Persian digits)
+    const sampleDated = [
+      { orderDate: '1405/08/15', monthKey: '1405-08' },
+      { orderDate: '1405/09/02', monthKey: '1405-09' },
+      { orderDate: '1405/09/25', monthKey: '1405-09' },
+    ];
+    assert.equal(
+      sampleDated.filter((o) =>
+        matchesCommercialDateFilter(o, { dateFrom: '۱۴۰۵/۰۹/۰۱', dateTo: '۱۴۰۵/۰۹/۳۰' })
+      ).length,
+      2
+    );
+    assert.equal(
+      sampleDated.filter((o) =>
+        matchesCommercialDateFilter(o, { dateFrom: '1405/09/30', dateTo: '1405/09/01' })
+      ).length,
+      2
+    );
+    assert.equal(
+      sampleDated.filter((o) =>
+        matchesCommercialDateFilter(o, { dateFrom: '1405/09/10' })
+      ).length,
+      1
+    );
+    assert.equal(
+      sampleDated.filter((o) =>
+        matchesCommercialDateFilter(o, { dateTo: '1405/09/02' })
+      ).length,
+      2
+    );
+    assert.equal(
+      formatCommercialPeriodLabel({ dateFrom: '1405/09/01', dateTo: '1405/09/30' }),
+      'از ۱۴۰۵/۰۹/۰۱ تا ۱۴۰۵/۰۹/۳۰'
+    );
+    assert.equal(
+      formatCommercialPeriodLabel({ dateFrom: '1405/09/01' }),
+      'از ۱۴۰۵/۰۹/۰۱ به بعد'
+    );
+    assert.equal(
+      formatCommercialPeriodLabel({ dateTo: '1405/09/30' }),
+      'تا ۱۴۰۵/۰۹/۳۰'
+    );
+  });
+
+  it('produces safe Firestore document IDs matching security rules and strips undefined fields recursively', () => {
+    assert.equal(emailToMemberDocId('  MmdGptt@Gmail.Com  '), 'mmdgptt_gmail_com');
+    assert.equal(emailToMemberDocId(BOOTSTRAP_ADMIN_EMAIL), 'mmdgptt_gmail_com');
+    assert.equal(emailToMemberDocId('ali.rezaei+sales@company-ir.com'), 'ali_rezaei_sales_company_ir_com');
+    assert.equal(isValidEmailAddress('user@example.com'), true);
+    assert.equal(isValidEmailAddress('not-an-email'), false);
+
+    assert.equal(isFirebaseDocIdSafe('plan-1734650000000'), true);
+    assert.equal(isFirebaseDocIdSafe('bad/id?x=1'), false);
+    assert.equal(isFirebaseDocIdSafe(''), false);
+    assert.equal(isFirebaseDocIdSafe(sanitizeDocId('سفارش/۱۲۳ test')), true);
+
+    const cleaned = stripUndefinedForFirestore({
+      orderId: 'ord-1',
+      teamId: 'team-1',
+      repMemberId: undefined,
+      notes: undefined,
+      nested: { a: 1, b: undefined, arr: [1, undefined, { x: 'ok', y: undefined }] },
+      nullable: null,
+    });
+    assert.deepEqual(cleaned, {
+      orderId: 'ord-1',
+      teamId: 'team-1',
+      nested: { a: 1, arr: [1, { x: 'ok' }] },
+      nullable: null,
+    });
+    assert.equal('repMemberId' in cleaned, false);
+    assert.equal('notes' in cleaned, false);
   });
 });

@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Archive,
   Briefcase,
+  Calculator,
   CalendarClock,
   ChevronDown,
   ClipboardCheck,
@@ -16,8 +17,10 @@ import {
   PackageCheck,
   ShieldCheck,
   SlidersHorizontal,
+  TrendingUp,
   Truck,
   Users,
+  UsersRound,
   X,
 } from 'lucide-react';
 import type { ActiveMenuPage, AuthUser } from '../types/productionPlanning';
@@ -58,6 +61,7 @@ export function Sidebar({
 }: SidebarProps) {
   const [openGroups, setOpenGroups] = React.useState<Record<string, boolean>>({
     admin: true,
+    commercial_mgmt: true,
     commercial: true,
     planning: true,
     sheet: true,
@@ -88,6 +92,31 @@ export function Sidebar({
           itemLabel: 'گزارش تغییرات و فعالیت‌ها',
           ItemIcon: History,
           unreadCount: unreadCounts.activity_logs,
+        },
+      ],
+    },
+    {
+      id: 'commercial_mgmt',
+      label: 'مدیریت بازرگانی',
+      CategoryIcon: TrendingUp,
+      items: [
+        {
+          page: 'commercial_dashboard',
+          itemLabel: 'داشبورد اختصاصی',
+          ItemIcon: LayoutDashboard,
+          unreadCount: unreadCounts.commercial_dashboard,
+        },
+        {
+          page: 'commercial_teams',
+          itemLabel: 'تیم‌بندی بازرگانی',
+          ItemIcon: UsersRound,
+          unreadCount: unreadCounts.commercial_teams,
+        },
+        {
+          page: 'commercial_commissions',
+          itemLabel: 'قوانین و محاسبه پورسانت',
+          ItemIcon: Calculator,
+          unreadCount: unreadCounts.commercial_commissions,
         },
       ],
     },

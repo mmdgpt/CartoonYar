@@ -20,57 +20,63 @@ export interface ActivityCategoryMeta {
 
 export const ACTIVITY_CATEGORY_LIST: readonly ActivityCategoryMeta[] = [
   {
+    key: 'commercial_management',
+    label: 'مدیریت بازرگانی (تیم و پورسانت)',
+    order: 1,
+    textClass: 'text-[#1D4ED8] dark:text-[#93C5FD]',
+  },
+  {
     key: 'commercial',
     label: 'بازرگانی (برنامه‌ریزی تولید)',
-    order: 1,
+    order: 2,
     textClass: 'text-[#1D4ED8] dark:text-[#93C5FD]',
   },
   {
     key: 'approval',
     label: 'بازرگانی (تاییدیه سفارش)',
-    order: 2,
+    order: 3,
     textClass: 'text-teal-700 dark:text-teal-300',
   },
   {
     key: 'planning',
     label: 'برنامه‌ریزی و ایستگاه‌ها',
-    order: 3,
+    order: 4,
     textClass: 'text-sky-700 dark:text-sky-300',
   },
   {
     key: 'sheet',
     label: 'واحد ورق‌سازی',
-    order: 4,
+    order: 5,
     textClass: 'text-blue-700 dark:text-blue-300',
   },
   {
     key: 'carton',
     label: 'واحد کارتن‌سازی',
-    order: 5,
+    order: 6,
     textClass: 'text-amber-700 dark:text-amber-300',
   },
   {
     key: 'shipping',
     label: 'واحد ارسال و تحویل',
-    order: 6,
+    order: 7,
     textClass: 'text-indigo-700 dark:text-indigo-300',
   },
   {
     key: 'members',
     label: 'مدیریت اعضا',
-    order: 7,
+    order: 8,
     textClass: 'text-emerald-700 dark:text-emerald-300',
   },
   {
     key: 'backup',
     label: 'پشتیبان‌گیری و بازیابی',
-    order: 8,
+    order: 9,
     textClass: 'text-slate-700 dark:text-slate-300',
   },
   {
     key: 'auth',
     label: 'ورود و خروج کاربران',
-    order: 9,
+    order: 10,
     textClass: 'text-slate-600 dark:text-slate-400',
   },
 ] as const;

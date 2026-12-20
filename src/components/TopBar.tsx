@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { LogOut, Menu, Moon, Sun } from 'lucide-react';
 import type { ActiveMenuPage, AuthUser } from '../types/productionPlanning';
 import { BRAND_LOGO_URL } from '../utils/planningLogic';
@@ -9,6 +10,7 @@ interface TopBarProps {
   activePage: ActiveMenuPage;
   currentUser: AuthUser;
   onLogout: () => void;
+  cloudSyncNode?: ReactNode;
 }
 
 const PAGE_META: Record<
@@ -26,6 +28,18 @@ const PAGE_META: Record<
   activity_logs: {
     categoryLabel: 'مدیر سامانه',
     pageLabel: 'گزارش تغییرات و فعالیت‌ها',
+  },
+  commercial_dashboard: {
+    categoryLabel: 'مدیریت بازرگانی',
+    pageLabel: 'داشبورد اختصاصی',
+  },
+  commercial_teams: {
+    categoryLabel: 'مدیریت بازرگانی',
+    pageLabel: 'تیم‌بندی بازرگانی',
+  },
+  commercial_commissions: {
+    categoryLabel: 'مدیریت بازرگانی',
+    pageLabel: 'قوانین و محاسبه پورسانت',
   },
   production_planning: {
     categoryLabel: 'بازرگانی',
@@ -68,6 +82,7 @@ export function TopBar({
   activePage,
   currentUser,
   onLogout,
+  cloudSyncNode,
 }: TopBarProps) {
   const { categoryLabel, pageLabel } = PAGE_META[activePage];
 
@@ -95,7 +110,9 @@ export function TopBar({
       </div>
 
       <div className="flex items-center shrink-0 divide-x divide-x-reverse divide-[#F0F0F0] dark:divide-slate-800">
-        <div className="pl-2 sm:pl-3">
+        {cloudSyncNode && <div className="pl-2 sm:pl-3">{cloudSyncNode}</div>}
+
+        <div className="px-2 sm:px-3">
           <button
             type="button"
             onClick={onToggleDarkMode}

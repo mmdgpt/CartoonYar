@@ -17,6 +17,7 @@ import {
   Shield,
   ShieldCheck,
   Trash2,
+  TrendingUp,
   Truck,
   UserPlus,
   Users,
@@ -60,6 +61,7 @@ const PERMISSION_LABEL_MAP = Object.fromEntries(
 
 const CATEGORY_ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   'مدیر سامانه': ShieldCheck,
+  'مدیریت بازرگانی': TrendingUp,
   بازرگانی: Briefcase,
   'برنامه ریزی': ClipboardList,
   'ورق سازی': Layers,

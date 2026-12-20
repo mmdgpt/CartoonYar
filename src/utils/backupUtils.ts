@@ -2,7 +2,11 @@ import * as XLSX from 'xlsx';
 import type {
   ActivityLogEntry,
   AuthUser,
+  CommercialTeam,
+  CommissionRuleConfig,
   CompletedOrderRecord,
+  OrderCommercialMeta,
+  OrderCommercialMetaMap,
   PermissionKey,
   PlanningManagementRecord,
   ProductionPlanRecord,
@@ -17,6 +21,10 @@ import {
   ACTIVITY_CATEGORY_META,
   isValidActivityLogEntry,
 } from './activityLogUtils.ts';
+import {
+  isValidCommercialTeam,
+  isValidCommissionRule,
+} from './commercialManagementUtils.ts';
 import {
   ALL_PERMISSION_KEYS,
   PRODUCTION_STAGES,
@@ -89,6 +97,9 @@ export async function createSiteBackupPayload(params: {
   completedOrders: CompletedOrderRecord[];
   members: AuthUser[];
   activityLogs?: ActivityLogEntry[];
+  commercialTeams?: CommercialTeam[];
+  commissionRule?: CommissionRuleConfig;
+  orderCommercialMeta?: OrderCommercialMetaMap;
   darkMode: boolean;
   createdBy: { username: string; fullName: string };
   createdAtFa: string;
@@ -102,6 +113,16 @@ export async function createSiteBackupPayload(params: {
     }
   }
 
+  let safeOrderCommercialMeta: OrderCommercialMetaMap | undefined;
+  if (params.orderCommercialMeta && typeof params.orderCommercialMeta === 'object') {
+    safeOrderCommercialMeta = {};
+    for (const [key, val] of Object.entries(params.orderCommercialMeta)) {
+      if (!FORBIDDEN_KEYS.has(key) && val && typeof val === 'object') {
+        safeOrderCommercialMeta[key] = val;
+      }
+    }
+  }
+
   const data: SiteBackupData = {
     records: params.records,
     managementRecords: params.managementRecords,
@@ -109,6 +130,9 @@ export async function createSiteBackupPayload(params: {
     completedOrders: params.completedOrders,
     members: safeMembers,
     ...(Array.isArray(params.activityLogs) ? { activityLogs: params.activityLogs } : {}),
+    ...(Array.isArray(params.commercialTeams) ? { commercialTeams: params.commercialTeams } : {}),
+    ...(params.commissionRule !== undefined ? { commissionRule: params.commissionRule } : {}),
+    ...(safeOrderCommercialMeta !== undefined ? { orderCommercialMeta: safeOrderCommercialMeta } : {}),
     settings: {
       darkMode: Boolean(params.darkMode),
     },
@@ -278,6 +302,36 @@ export async function parseAndValidateSiteBackupJson(
     validatedActivityLogs = rawData.activityLogs.filter(isValidActivityLogEntry);
   }
 
+  let validatedCommercialTeams: CommercialTeam[] | undefined;
+  if (rawData.commercialTeams !== undefined) {
+    if (!Array.isArray(rawData.commercialTeams)) {
+      return { ok: false, error: 'لیست تیم‌های بازرگانی در فایل پشتیبان نامعتبر است.' };
+    }
+    validatedCommercialTeams = rawData.commercialTeams.filter(isValidCommercialTeam);
+  }
+
+  let validatedCommissionRule: CommissionRuleConfig | undefined;
+  if (rawData.commissionRule !== undefined) {
+    if (!isValidCommissionRule(rawData.commissionRule)) {
+      return { ok: false, error: 'تنظیمات قانون پورسانت در فایل پشتیبان نامعتبر است.' };
+    }
+    validatedCommissionRule = rawData.commissionRule;
+  }
+
+  let validatedOrderCommercialMeta: OrderCommercialMetaMap | undefined;
+  if (rawData.orderCommercialMeta !== undefined) {
+    if (!isPlainRecord(rawData.orderCommercialMeta)) {
+      return { ok: false, error: 'اطلاعات تخصیص تیم و مبلغ سفارش‌ها در فایل پشتیبان نامعتبر است.' };
+    }
+    validatedOrderCommercialMeta = {};
+    for (const [key, val] of Object.entries(rawData.orderCommercialMeta)) {
+      if (FORBIDDEN_KEYS.has(key)) continue;
+      if (isPlainRecord(val) && typeof val.orderId === 'string') {
+        validatedOrderCommercialMeta[key] = val as unknown as OrderCommercialMeta;
+      }
+    }
+  }
+
   const sanitizedData: SiteBackupData = {
     records: rawData.records as ProductionPlanRecord[],
     managementRecords: rawData.managementRecords as PlanningManagementRecord[],
@@ -285,6 +339,11 @@ export async function parseAndValidateSiteBackupJson(
     completedOrders: rawData.completedOrders as CompletedOrderRecord[],
     members: sanitizePublicMembersForBackup(rawData.members as AuthUser[]),
     ...(validatedActivityLogs !== undefined ? { activityLogs: validatedActivityLogs } : {}),
+    ...(validatedCommercialTeams !== undefined ? { commercialTeams: validatedCommercialTeams } : {}),
+    ...(validatedCommissionRule !== undefined ? { commissionRule: validatedCommissionRule } : {}),
+    ...(validatedOrderCommercialMeta !== undefined
+      ? { orderCommercialMeta: validatedOrderCommercialMeta }
+      : {}),
     settings: {
       darkMode: isPlainRecord(rawData.settings) ? Boolean(rawData.settings.darkMode) : false,
     },
@@ -480,6 +539,26 @@ export function exportFullSiteExcelReport(payload: SiteBackupPayload): void {
     );
     wsLogs['!views'] = [{ rightToLeft: true }];
     XLSX.utils.book_append_sheet(wb, wsLogs, 'گزارش تغییرات');
+  }
+
+  // Sheet 6: تیم‌های بازرگانی (در صورت وجود)
+  if (Array.isArray(payload.data.commercialTeams)) {
+    const teamRows = payload.data.commercialTeams.map((t, idx) => ({
+      ردیف: idx + 1,
+      'نام تیم': t.name,
+      وضعیت: t.isActive ? 'فعال' : 'غیرفعال',
+      'تعداد اعضا': toPersianDigits(t.members.length),
+      اعضا: t.members
+        .map((m) => `${m.fullName} (${m.role === 'lead' ? 'سرپرست' : 'عضو'} - ${m.sharePercent}%)`)
+        .join('، '),
+      توضیحات: t.description || '-',
+      'آخرین بروزرسانی': t.updatedAt,
+    }));
+    const wsTeams = XLSX.utils.json_to_sheet(
+      teamRows.length > 0 ? teamRows : [{ پیام: 'تیمی تعریف نشده است' }]
+    );
+    wsTeams['!views'] = [{ rightToLeft: true }];
+    XLSX.utils.book_append_sheet(wb, wsTeams, 'تیم‌های بازرگانی');
   }
 
   const dateStamp = payload.createdAt.slice(0, 10);

@@ -125,6 +125,9 @@ export type ActiveMenuPage =
   | 'member_management'
   | 'system_backup'
   | 'activity_logs'
+  | 'commercial_dashboard'
+  | 'commercial_teams'
+  | 'commercial_commissions'
   | 'production_planning'
   | 'order_approval'
   | 'completed_orders'
@@ -250,6 +253,7 @@ export interface CompletedOrderRecord {
 }
 
 export type ActivityLogCategory =
+  | 'commercial_management'
   | 'commercial'
   | 'approval'
   | 'planning'
@@ -296,6 +300,69 @@ export interface SiteBackupCounts {
   members: number;
 }
 
+export type CommercialTeamMemberRole = 'lead' | 'member';
+
+export interface CommercialTeamMember {
+  id: string;
+  userId?: string;
+  username?: string;
+  fullName: string;
+  role: CommercialTeamMemberRole;
+  sharePercent: number; // سهم عضو از پورسانت تیم (۰ تا ۱۰۰)
+}
+
+export interface CommercialTeam {
+  id: string;
+  name: string;
+  description: string;
+  isActive: boolean;
+  members: CommercialTeamMember[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type CommissionBaseMetric = 'amount' | 'area_m2' | 'quantity';
+export type CommissionCalculationMode = 'flat' | 'tiered';
+export type CommissionBracketMode = 'whole' | 'progressive';
+export type CommissionEligibleOrders =
+  | 'completed_only'
+  | 'approved_and_completed'
+  | 'all_orders';
+export type CommissionSplitStrategy =
+  | 'team_custom_shares'
+  | 'equal_split'
+  | 'direct_rep';
+
+export interface CommissionTier {
+  id: string;
+  minValue: number; // از این مقدار به بالا (تومان / مترمربع / عدد)
+  rate: number; // درصد (برای مبلغ) یا نرخ واحد به تومان (برای متراژ / تعداد)
+}
+
+export interface CommissionRuleConfig {
+  calculationBase: CommissionBaseMetric;
+  mode: CommissionCalculationMode;
+  bracketMode: CommissionBracketMode;
+  flatRate: number; // درصد (برای مبلغ) یا مبلغ به تومان به ازای هر واحد (متراژ / عدد)
+  tiers: CommissionTier[];
+  eligibleOrders: CommissionEligibleOrders;
+  splitStrategy: CommissionSplitStrategy;
+  teamLeadBonusPercent: number; // پاداش درصدی اضافه سرپرست روی پورسانت کل تیم
+  updatedAt: string;
+}
+
+export interface OrderCommercialMeta {
+  orderId: string;
+  teamId: string;
+  repMemberId?: string;
+  repName?: string;
+  orderAmountToman: number; // مبلغ کل سفارش به تومان
+  notes?: string;
+  updatedAt: string;
+}
+
+export type OrderCommercialMetaMap = Record<string, OrderCommercialMeta>;
+
 export interface SiteBackupData {
   records: ProductionPlanRecord[];
   managementRecords: PlanningManagementRecord[];
@@ -303,6 +370,9 @@ export interface SiteBackupData {
   completedOrders: CompletedOrderRecord[];
   members: AuthUser[];
   activityLogs?: ActivityLogEntry[];
+  commercialTeams?: CommercialTeam[];
+  commissionRule?: CommissionRuleConfig;
+  orderCommercialMeta?: OrderCommercialMetaMap;
   settings: {
     darkMode: boolean;
   };

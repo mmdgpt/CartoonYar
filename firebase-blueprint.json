@@ -1,0 +1,344 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Trusted administrator account record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Authorized Google account allowed to sync shared company data across devices.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "member"] },
+        "isActive": { "type": "boolean" },
+        "addedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "fullName", "role", "isActive", "addedByUid", "createdAt", "updatedAt"]
+    },
+    "ProductionOrder": {
+      "title": "ProductionOrder",
+      "description": "Active production planning order extracted from Excel with commercial decision.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceFileName": { "type": "string", "maxLength": 240 },
+        "extractedAt": { "type": "string", "maxLength": 80 },
+        "pdfData": { "type": "object" },
+        "customerRequiredDate": { "type": "string", "maxLength": 60 },
+        "feasibility": { "type": "string", "enum": ["can_produce", "cannot_produce"] },
+        "subOption": { "type": "string", "maxLength": 80 },
+        "statusTone": { "type": "string", "enum": ["green", "amber", "red"] },
+        "coordinationNotes": { "type": "string", "maxLength": 2000 },
+        "stage": {
+          "type": "string",
+          "enum": ["ورق سازی", "کارتن سازی", "تاییدیه بازرگانی", "ارسال", "پایان"]
+        },
+        "updatedAt": { "type": "string", "maxLength": 80 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAtTs": { "type": "string", "format": "date-time" },
+        "updatedAtTs": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "sourceFileName",
+        "extractedAt",
+        "pdfData",
+        "customerRequiredDate",
+        "feasibility",
+        "subOption",
+        "statusTone",
+        "coordinationNotes",
+        "updatedAt",
+        "createdByUid",
+        "updatedByUid",
+        "createdAtTs",
+        "updatedAtTs"
+      ]
+    },
+    "PlanningManagementRecord": {
+      "title": "PlanningManagementRecord",
+      "description": "Production stage and station assignment for an order.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderSnapshot": { "type": "object" },
+        "stage": {
+          "type": "string",
+          "enum": ["ورق سازی", "کارتن سازی", "تاییدیه بازرگانی", "ارسال", "پایان"]
+        },
+        "selectedMachines": { "type": "array" },
+        "updatedAt": { "type": "string", "maxLength": 80 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAtTs": { "type": "string", "format": "date-time" },
+        "updatedAtTs": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "orderId",
+        "orderSnapshot",
+        "stage",
+        "selectedMachines",
+        "updatedAt",
+        "createdByUid",
+        "updatedByUid",
+        "createdAtTs",
+        "updatedAtTs"
+      ]
+    },
+    "UnitExecutionDoc": {
+      "title": "UnitExecutionDoc",
+      "description": "Sheet, carton, commercial approval, and shipping unit execution reports keyed by order ID.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sheet": { "type": "object" },
+        "carton": { "type": "object" },
+        "commercialApproval": { "type": "object" },
+        "shipping": { "type": "object" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAtTs": { "type": "string", "format": "date-time" },
+        "updatedAtTs": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "createdByUid", "updatedByUid", "createdAtTs", "updatedAtTs"]
+    },
+    "CompletedOrder": {
+      "title": "CompletedOrder",
+      "description": "Archived delivered order record (terminal for non-admins).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "order": { "type": "object" },
+        "managementRecord": { "type": "object" },
+        "unitExecution": { "type": "object" },
+        "completedAt": { "type": "string", "maxLength": 80 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAtTs": { "type": "string", "format": "date-time" },
+        "updatedAtTs": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "order",
+        "managementRecord",
+        "unitExecution",
+        "completedAt",
+        "createdByUid",
+        "updatedByUid",
+        "createdAtTs",
+        "updatedAtTs"
+      ]
+    },
+    "CommercialTeam": {
+      "title": "CommercialTeam",
+      "description": "Commercial sales team definition with members and commission shares.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "isActive": { "type": "boolean" },
+        "members": { "type": "array" },
+        "createdAt": { "type": "string", "maxLength": 80 },
+        "updatedAt": { "type": "string", "maxLength": 80 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAtTs": { "type": "string", "format": "date-time" },
+        "updatedAtTs": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "name",
+        "description",
+        "isActive",
+        "members",
+        "createdAt",
+        "updatedAt",
+        "createdByUid",
+        "updatedByUid",
+        "createdAtTs",
+        "updatedAtTs"
+      ]
+    },
+    "CommissionRuleConfig": {
+      "title": "CommissionRuleConfig",
+      "description": "Global commercial commission calculation formula and tiers.",
+      "type": "object",
+      "properties": {
+        "calculationBase": { "type": "string", "enum": ["amount", "area_m2", "quantity"] },
+        "mode": { "type": "string", "enum": ["flat", "tiered"] },
+        "bracketMode": { "type": "string", "enum": ["whole", "progressive"] },
+        "flatRate": { "type": "number" },
+        "tiers": { "type": "array" },
+        "eligibleOrders": {
+          "type": "string",
+          "enum": ["completed_only", "approved_and_completed", "all_orders"]
+        },
+        "splitStrategy": {
+          "type": "string",
+          "enum": ["team_custom_shares", "equal_split", "direct_rep"]
+        },
+        "teamLeadBonusPercent": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 80 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAtTs": { "type": "string", "format": "date-time" },
+        "updatedAtTs": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "calculationBase",
+        "mode",
+        "bracketMode",
+        "flatRate",
+        "tiers",
+        "eligibleOrders",
+        "splitStrategy",
+        "teamLeadBonusPercent",
+        "updatedAt",
+        "createdByUid",
+        "updatedByUid",
+        "createdAtTs",
+        "updatedAtTs"
+      ]
+    },
+    "OrderCommercialMeta": {
+      "title": "OrderCommercialMeta",
+      "description": "Assigned commercial team, sales rep, and order value in Toman for commission calculation.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teamId": { "type": "string", "maxLength": 128 },
+        "repMemberId": { "type": "string", "maxLength": 128 },
+        "repName": { "type": "string", "maxLength": 120 },
+        "orderAmountToman": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "updatedAt": { "type": "string", "maxLength": 80 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAtTs": { "type": "string", "format": "date-time" },
+        "updatedAtTs": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orderId",
+        "teamId",
+        "orderAmountToman",
+        "updatedAt",
+        "createdByUid",
+        "updatedByUid",
+        "createdAtTs",
+        "updatedAtTs"
+      ]
+    },
+    "ActivityLogEntry": {
+      "title": "ActivityLogEntry",
+      "description": "Immutable append-only system audit log entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "timestampIso": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "timestampFa": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "actorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actorUsername": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "actorRole": { "type": "string", "enum": ["admin", "member"] },
+        "category": {
+          "type": "string",
+          "enum": [
+            "commercial_management",
+            "commercial",
+            "planning",
+            "sheet",
+            "carton",
+            "approval",
+            "shipping",
+            "members",
+            "backup",
+            "auth"
+          ]
+        },
+        "sectionLabel": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "actionType": {
+          "type": "string",
+          "enum": ["create", "update", "delete", "stage_change", "approve", "complete", "backup_restore", "auth"]
+        },
+        "actionTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "entityLabel": { "type": "string", "maxLength": 160 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAtTs": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "timestampIso",
+        "timestampFa",
+        "actorId",
+        "actorName",
+        "actorUsername",
+        "actorRole",
+        "category",
+        "sectionLabel",
+        "actionType",
+        "actionTitle",
+        "description",
+        "createdByUid",
+        "createdAtTs"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Explicit administrator UID registry."
+    },
+    "/workspaceMembers/{memberId}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Whitelist of verified Google accounts allowed to sync shared company data."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/ProductionOrder" },
+      "description": "Shared active production planning orders."
+    },
+    "/managementRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/PlanningManagementRecord" },
+      "description": "Shared production stage and machine assignments."
+    },
+    "/unitExecutions/{orderId}": {
+      "schema": { "$ref": "#/entities/UnitExecutionDoc" },
+      "description": "Shared unit execution reports per order."
+    },
+    "/completedOrders/{completedId}": {
+      "schema": { "$ref": "#/entities/CompletedOrder" },
+      "description": "Archived delivered orders."
+    },
+    "/commercialTeams/{teamId}": {
+      "schema": { "$ref": "#/entities/CommercialTeam" },
+      "description": "Shared commercial sales teams and share percentages."
+    },
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "#/entities/CommissionRuleConfig" },
+      "description": "Shared commission calculation rule configuration (doc id: commissionRule)."
+    },
+    "/orderCommercialMeta/{orderId}": {
+      "schema": { "$ref": "#/entities/OrderCommercialMeta" },
+      "description": "Shared commercial team, sales rep, and order value metadata."
+    },
+    "/activityLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLogEntry" },
+      "description": "Append-only shared audit trail of changes across all devices."
+    }
+  }
+}
